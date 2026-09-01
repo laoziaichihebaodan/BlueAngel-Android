@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:id="@+id/connection_state"
+            style="@style/TextAppearance.Material3.TitleMedium"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="连接状态" />
+
+        <TextView android:id="@+id/fw_version" style="@style/TextAppearance.Material3.BodyLarge"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp" android:text="固件: -" />
+        <TextView android:id="@+id/hw_version" style="@style/TextAppearance.Material3.BodyLarge"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="硬件: -" />
+        <TextView android:id="@+id/serial" style="@style/TextAppearance.Material3.BodyLarge"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="序列号: -" />
+        <TextView android:id="@+id/battery" style="@style/TextAppearance.Material3.BodyLarge"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="电量: -" />
+
+        <Button android:id="@+id/sync_button" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="20dp" android:text="数据同步" />
+        <Button android:id="@+id/sensor_settings_button" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="传感器采样率" />
+        <Button android:id="@+id/calibration_button" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="传感器校准" />
+        <Button android:id="@+id/ota_button" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="固件升级" />
+        <Button android:id="@+id/log_button" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="日志历史" />
+
+        <Button android:id="@+id/simulate_uv_button"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="20dp" android:text="模拟高紫外线通知" />
+        <Button android:id="@+id/simulate_error_button"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="模拟设备错误通知" />
+        <Button android:id="@+id/disconnect_button"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="断开连接" />
+    </LinearLayout>
+</ScrollView>

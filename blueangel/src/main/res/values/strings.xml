@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">BlueAngel</string>
+    <string name="alert_channel_name">设备提醒</string>
+</resources>

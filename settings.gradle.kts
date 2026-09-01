@@ -91,3 +91,5 @@ include(":mcumgr-ble")
 include(":observability")
 include(":ota")
 include(":sample")
+include(":blueangel")
+

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<navigation xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/nav_graph"
+    app:startDestination="@id/deviceFragment">
+
+    <fragment
+        android:id="@+id/deviceFragment"
+        android:name="com.bluebank.blueangel.ui.device.DeviceFragment"
+        android:label="设备" />
+
+    <fragment
+        android:id="@+id/syncFragment"
+        android:name="com.bluebank.blueangel.ui.sync.SyncFragment"
+        android:label="数据同步" />
+
+    <fragment
+        android:id="@+id/settingsFragment"
+        android:name="com.bluebank.blueangel.ui.settings.SettingsFragment"
+        android:label="设置" />
+
+    <fragment
+        android:id="@+id/sensorSettingsFragment"
+        android:name="com.bluebank.blueangel.ui.sensors.SensorSettingsFragment"
+        android:label="传感器采样" />
+
+    <fragment
+        android:id="@+id/calibrationFragment"
+        android:name="com.bluebank.blueangel.ui.calibration.CalibrationFragment"
+        android:label="传感器校准" />
+
+    <fragment
+        android:id="@+id/otaFragment"
+        android:name="com.bluebank.blueangel.ui.ota.OtaFragment"
+        android:label="固件升级" />
+
+    <fragment
+        android:id="@+id/logFragment"
+        android:name="com.bluebank.blueangel.ui.log.LogFragment"
+        android:label="日志历史" />
+</navigation>
