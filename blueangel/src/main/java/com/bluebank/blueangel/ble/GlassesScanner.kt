@@ -38,7 +38,7 @@ class GlassesScanner(private val context: Context) {
 
         /** Firmware advertises with this device name (CONFIG_BT_DEVICE_NAME). */
 //        const val DEVICE_NAME_PREFIX = "BLUEANGEL"
-        const val DEVICE_NAME_PREFIX = ""
+        const val DEVICE_NAME_PREFIX = "BLUE"
     }
 
     @SuppressLint("MissingPermission")
