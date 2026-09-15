@@ -21,10 +21,21 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Bridges device-initiated SEL NOTIFY frames to Android notifications and log history. */
+/**
+ * Observes device-initiated SEL NOTIFY frames (firmware ble_sync pushes) and
+ * surfaces the user-visible ones.
+ *
+ * The current firmware pushes aggregated FCB records (IMU/SLS/UV aggregates,
+ * wear events, cycle counters) — there are no dedicated alert frames. Routine
+ * sensor records are only logged; wear on/off events additionally raise a
+ * system notification. Record persistence itself is handled by SyncManager.
+ */
 @Singleton
 class DeviceAlertManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -59,29 +70,30 @@ class DeviceAlertManager @Inject constructor(
     }
 
     private suspend fun handleNotify(event: SelProtocol.SelEvent.Notify) {
-        val (title, body) = describe(event)
-        Timber.i("Device alert: %s - %s", title, body)
-        log(LogEntryEntity.Category.DEVICE_ALERT, LogEntryEntity.Level.WARNING, "$title：$body")
-        if (preferences.notificationsEnabled) postNotification(title, body)
-    }
-
-    private fun describe(event: SelProtocol.SelEvent.Notify): Pair<String, String> =
-        when (event.group to event.command) {
-            SelCommands.GROUP_NOTIFY_ALERTS to SelCommands.NOTIFY_UV_HIGH -> {
-                val uvMilli = if (event.data.size >= 4) {
-                    ByteBuffer.wrap(event.data).order(ByteOrder.LITTLE_ENDIAN).int
-                } else -1
-                val uvText = if (uvMilli >= 0) "UV指数 %.1f".format(uvMilli / 1000.0) else "当前紫外线"
-                "紫外线暴露提醒" to "$uvText 已超过安全阈值，请减少暴晒"
+        Timber.i(
+            "Device push: %s ts=%d (%d bytes)",
+            SelCommands.recordName(event.recordId), event.timestamp, event.data.size,
+        )
+        when (event.recordId) {
+            SelCommands.RECORD_WEAR_EVENT -> {
+                val worn = event.data.firstOrNull()?.toInt() == 1
+                val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                    .format(Date(event.timestamp * 1000))
+                val title = if (worn) "已佩戴" else "已摘下"
+                val body = "$time 检测到眼镜${if (worn) "佩戴" else "摘下"}"
+                log(LogEntryEntity.Category.DEVICE_ALERT, LogEntryEntity.Level.INFO, "$title：$body")
+                if (preferences.notificationsEnabled) postNotification(title, body)
             }
-            SelCommands.GROUP_NOTIFY_ALERTS to SelCommands.NOTIFY_LOW_BATTERY -> {
-                val percent = event.data.firstOrNull()?.toInt()?.and(0xFF) ?: -1
-                "低电量提醒" to if (percent >= 0) "眼镜电量剩余 $percent%" else "眼镜电量不足，请及时充电"
+            else -> {
+                // Routine sensor record — stored by SyncManager; log at INFO only.
+                log(
+                    LogEntryEntity.Category.SYNC,
+                    LogEntryEntity.Level.INFO,
+                    "收到设备推送：${SelCommands.recordName(event.recordId)}（${event.data.size} 字节）",
+                )
             }
-            SelCommands.GROUP_NOTIFY_ALERTS to SelCommands.NOTIFY_DEVICE_ERROR ->
-                "设备错误" to "设备报告错误：${event.data.toHexString()}"
-            else -> "设备通知" to "group=${event.group}, command=${event.command}, data=${event.data.toHexString()}"
         }
+    }
 
     private fun postNotification(title: String, body: String) {
         try {
@@ -97,7 +109,7 @@ class DeviceAlertManager @Inject constructor(
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)
                 .setContentIntent(pending)
                 .build()
@@ -122,9 +134,6 @@ class DeviceAlertManager @Inject constructor(
             )
         )
     }
-
-    private fun ByteArray.toHexString(): String =
-        if (isEmpty()) "<empty>" else joinToString(" ") { "%02X".format(it) }
 
     companion object {
         private const val NOTIFICATION_ID = 1001

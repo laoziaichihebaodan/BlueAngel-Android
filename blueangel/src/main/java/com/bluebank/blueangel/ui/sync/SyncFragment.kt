@@ -39,14 +39,14 @@ class SyncFragment : Fragment(R.layout.fragment_sync) {
                             binding.syncNow.isEnabled = connected
                         }
                         is SyncManager.SyncState.Running -> {
-                            binding.status.text = "正在同步 ${state.sensor.name}"
-                            binding.detail.text = "当前传感器 ${state.fetched} 条，本次累计 ${state.totalSoFar} 条"
+                            binding.status.text = "正在同步"
+                            binding.detail.text = state.stage
                             binding.progress.visibility = View.VISIBLE
                             binding.syncNow.isEnabled = false
                         }
                         is SyncManager.SyncState.Success -> {
                             binding.status.text = "同步完成"
-                            binding.detail.text = "本次共同步 ${state.totalRecords} 条记录"
+                            binding.detail.text = "本次会话已接收 ${state.totalRecords} 条设备推送记录"
                             binding.progress.visibility = View.GONE
                             binding.syncNow.isEnabled = connected
                         }

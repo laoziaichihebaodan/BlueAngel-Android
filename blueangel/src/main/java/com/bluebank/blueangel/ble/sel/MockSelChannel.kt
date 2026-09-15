@@ -9,9 +9,12 @@ import java.nio.ByteOrder
 /**
  * Fake [SelChannel] answering SEL commands on behalf of the firmware.
  *
- * Group 0 mirrors the current firmware. Groups that are still missing in the
- * firmware (sync, calibration, settings, async alerts) return deterministic
- * canned data so Android can be developed and tested end-to-end.
+ * Groups 0/1/3 mirror the firmware command table (sel_cmds.c). Group 2
+ * (calibration) is not implemented in the firmware yet; the mock answers it
+ * with deterministic canned data so the calibration UI can be developed.
+ *
+ * ACK frames use the GlassLab payload format: [group][cmd][...data].
+ * NOTIFY frames use the firmware ble_sync format: [record_id][ts LE32][body].
  */
 class MockSelChannel : SelChannel {
 
@@ -23,37 +26,53 @@ class MockSelChannel : SelChannel {
 
     private var unixTime: Long = System.currentTimeMillis() / 1000
     private var serial: ByteArray = "MOCK-SN-00000001".toByteArray().copyOf(16)
-    private var userSettings: ByteArray = UserSettings().encode()
+    private var acquiring = false
+    private var acquisitionStartTs: Long = 0
+    private var imuEnabled = true
     private val calibrationStartedAt = mutableMapOf<Int, Long>()
-    private val confirmedSync = mutableMapOf<Int, Long>()
 
     private val customHandlers = mutableMapOf<Pair<Int, Int>, (ByteArray) -> ByteArray>()
 
-    /** Register/override a handler for (group, command) -> ACK payload. */
+    /** Register/override a handler for (group, command) -> ACK data (after the echoed group/cmd). */
     fun respondWith(group: Int, command: Int, handler: (params: ByteArray) -> ByteArray) {
         customHandlers[group to command] = handler
     }
 
-    /** Simulate a device-initiated NOTIFY frame. */
-    suspend fun emitNotify(group: Int, command: Int, data: ByteArray = byteArrayOf()) {
+    /**
+     * Simulate a device-initiated NOTIFY frame carrying one FCB record
+     * (firmware ble_sync format: [record_id][ts LE32][body]).
+     */
+    suspend fun emitRecord(recordId: Int, timestamp: Long = System.currentTimeMillis() / 1000, body: ByteArray = byteArrayOf()) {
+        val payload = ByteBuffer.allocate(5 + body.size).order(ByteOrder.LITTLE_ENDIAN)
+            .put(recordId.toByte())
+            .putInt(timestamp.toInt())
+            .put(body)
+            .array()
         val frame = LuxFrame(
             address = LuxFrame.ADDR_DEV_TO_HOST,
             type = LuxFrame.Type.NOTIFY,
-            payload = byteArrayOf(group.toByte(), command.toByte()) + data,
+            payload = payload,
         )
         _incoming.emit(frame.encode())
     }
 
-    suspend fun emitUvHighAlert(uvIndexMilli: Int = 8_500) {
-        val data = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(uvIndexMilli).array()
-        emitNotify(SelCommands.GROUP_NOTIFY_ALERTS, SelCommands.NOTIFY_UV_HIGH, data)
+    /** Simulate an aggregated UV record push (FCB_ID_UV_AGG body: dose, uva_s, uvb_s). */
+    suspend fun emitUvAggRecord(
+        cumulativeDose: Int = 2_500,
+        uvaExposureSec: Int = 300,
+        uvbExposureSec: Int = 120,
+    ) {
+        val body = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(cumulativeDose)
+            .putInt(uvaExposureSec)
+            .putInt(uvbExposureSec)
+            .array()
+        emitRecord(SelCommands.RECORD_UV_AGG, body = body)
     }
 
-    suspend fun emitDeviceError(errorCode: Int = 0x1001) {
-        val data = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(errorCode).array()
-        emitNotify(SelCommands.GROUP_NOTIFY_ALERTS, SelCommands.NOTIFY_DEVICE_ERROR, data)
+    /** Simulate a wear/unwear event (FCB_ID_WEAR_EVENT body: 0 = unwear, 1 = wear). */
+    suspend fun emitWearEvent(worn: Boolean = true) {
+        emitRecord(SelCommands.RECORD_WEAR_EVENT, body = byteArrayOf(if (worn) 1 else 0))
     }
 
     override suspend fun write(frame: ByteArray) {
@@ -64,14 +83,15 @@ class MockSelChannel : SelChannel {
         val params = if (cmd.payload.size > 2) cmd.payload.copyOfRange(2, cmd.payload.size)
         else byteArrayOf()
 
-        val ackPayload: ByteArray? = customHandlers[cmd.group to cmd.command]?.invoke(params)
+        val ackData: ByteArray? = customHandlers[cmd.group to cmd.command]?.invoke(params)
             ?: defaultHandler(cmd.group, cmd.command, params)
 
-        val response = if (ackPayload != null) {
+        val response = if (ackData != null) {
             LuxFrame(
                 address = LuxFrame.ADDR_DEV_TO_HOST,
                 type = LuxFrame.Type.ACK,
-                payload = byteArrayOf(0x00) + ackPayload,
+                // GlassLab ACK payload: echo [group][cmd], then handler output.
+                payload = byteArrayOf(cmd.group.toByte(), cmd.command.toByte()) + ackData,
             )
         } else {
             LuxFrame(
@@ -104,22 +124,26 @@ class MockSelChannel : SelChannel {
                     } else null
                 }
                 SelCommands.CMD_GET_HW_VERSION -> "06-15-026".toByteArray()
-                SelCommands.CMD_GET_BATTERY -> byteArrayOf(87, 0, 0)
+                SelCommands.CMD_GET_BATTERY -> byteArrayOf(100, 0, 0)
                 SelCommands.CMD_ERASE_SETTINGS -> {
-                    userSettings = UserSettings().encode()
                     calibrationStartedAt.clear()
-                    confirmedSync.clear()
                     byteArrayOf()
                 }
                 else -> null
             }
 
-            SelCommands.GROUP_DATA_SYNC -> when (command) {
-                SelCommands.CMD_SYNC_FETCH -> buildSyncResponse(params)
-                SelCommands.CMD_SYNC_CONFIRM -> {
-                    if (params.size < 5) return null
-                    val buf = ByteBuffer.wrap(params).order(ByteOrder.LITTLE_ENDIAN)
-                    confirmedSync[buf.get().toInt() and 0xFF] = buf.int.toLong() and 0xFFFFFFFFL
+            SelCommands.GROUP_ACQUISITION -> when (command) {
+                SelCommands.CMD_GET_ACQUISITION_TIMESTAMP -> {
+                    // Firmware NACKs while acquisition is off.
+                    if (!acquiring) return null
+                    ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                        .putInt(acquisitionStartTs.toInt())
+                        .array()
+                }
+                SelCommands.CMD_TOGGLE_ACQUISITION -> {
+                    if (params.isNotEmpty()) return null
+                    acquiring = !acquiring
+                    if (acquiring) acquisitionStartTs = unixTime
                     byteArrayOf()
                 }
                 else -> null
@@ -148,72 +172,17 @@ class MockSelChannel : SelChannel {
                 else -> null
             }
 
-            SelCommands.GROUP_USER_SETTINGS -> when (command) {
-                SelCommands.CMD_SETTINGS_GET -> userSettings
-                SelCommands.CMD_SETTINGS_SET -> {
-                    if (params.size == UserSettings.SIZE) {
-                        userSettings = params.copyOf()
-                        byteArrayOf()
-                    } else null
+            SelCommands.GROUP_SENSORS -> when (command) {
+                SelCommands.CMD_SET_ENABLED_SENSORS -> {
+                    if (params.size != 1) return null
+                    imuEnabled = params[0] != 0.toByte()
+                    byteArrayOf()
                 }
                 else -> null
             }
 
             else -> null
         }
-
-    /**
-     * Build deterministic pseudo-history for the proposed sync protocol.
-     * Request: [sensor_id, since_ts(4 LE), max_count(2 LE)].
-     * Response: repeated [ts(4 LE), len(1), body(8)].
-     */
-    private fun buildSyncResponse(params: ByteArray): ByteArray? {
-        if (params.size < 7) return null
-        val request = ByteBuffer.wrap(params).order(ByteOrder.LITTLE_ENDIAN)
-        val sensorId = request.get().toInt() and 0xFF
-        val sinceTs = request.int.toLong() and 0xFFFFFFFFL
-        val maxCount = request.short.toInt() and 0xFFFF
-        val sensor = SensorType.of(sensorId) ?: return null
-
-        val now = System.currentTimeMillis() / 1000
-        var firstTs = if (sinceTs == 0L) now - 60 * 60 else sinceTs + 60
-        if (firstTs > now) return byteArrayOf()
-
-        val available = ((now - firstTs) / 60 + 1).toInt().coerceAtMost(maxCount).coerceAtMost(8)
-        val response = ByteBuffer.allocate(available * (4 + 1 + 8)).order(ByteOrder.LITTLE_ENDIAN)
-        repeat(available) { index ->
-            val ts = firstTs + index * 60
-            val body = mockBody(sensor, ts, index)
-            response.putInt(ts.toInt())
-            response.put(body.size.toByte())
-            response.put(body)
-        }
-        return response.array()
-    }
-
-    private fun mockBody(sensor: SensorType, timestamp: Long, index: Int): ByteArray {
-        val buffer = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-        when (sensor) {
-            SensorType.CAP -> buffer
-                .putInt(90 + index)
-                .putInt(80)
-            SensorType.IMU -> buffer
-                .putShort((10 + index).toShort())
-                .putShort((-20 + index).toShort())
-                .putShort((990 + index).toShort())
-                .putShort(index.toShort())
-            SensorType.SLS1 -> buffer
-                .putInt(1000 + index * 10)
-                .putInt(20 + index)
-            SensorType.SLS2 -> buffer
-                .putInt(1100 + index * 10)
-                .putInt(30 + index)
-            SensorType.UV -> buffer
-                .putInt((2500 + index * 125))
-                .putInt((timestamp % 10_000).toInt())
-        }
-        return buffer.array()
-    }
 
     override fun close() {
         isConnected = false

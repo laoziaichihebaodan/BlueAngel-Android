@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.bluebank.blueangel.notify.DeviceAlertManager
+import com.bluebank.blueangel.sync.SyncManager
 import com.bluebank.blueangel.sync.SyncWorker
 import dagger.hilt.android.HiltAndroidApp
 import timber.log.Timber
@@ -20,6 +21,9 @@ class BlueAngelApp : Application(), Configuration.Provider {
     @Inject
     lateinit var deviceAlertManager: DeviceAlertManager
 
+    @Inject
+    lateinit var syncManager: SyncManager
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -30,6 +34,7 @@ class BlueAngelApp : Application(), Configuration.Provider {
         Timber.plant(Timber.DebugTree())
         createNotificationChannels()
         deviceAlertManager.start()
+        syncManager.start()
         SyncWorker.schedule(this, SyncWorker.DEFAULT_INTERVAL_MIN)
     }
 

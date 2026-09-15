@@ -20,11 +20,13 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Real [SelChannel] over the SEL GATT service.
+ * Real [SelChannel] over the SEL GATT service (firmware sel_ble.c).
  *
- * Service:  203C3F26-0004-1000-8000-00805F9B34FB
- * Write:    203C3F26-0005-1000-8000-00805F9B34FB
- * Notify:   203C3F26-0006-1000-8000-00805F9B34FB
+ * Service:  0000FE41-8E22-4541-9D4C-21EDAE82ED19
+ * Write:    00A0FE41-8E22-4541-9D4C-21EDAE82ED19 (host writes CMD LUX frames)
+ * Indicate: 00B0FE41-8E22-4541-9D4C-21EDAE82ED19 (device answers ACK/NACK)
+ * Notify:   03B0FE41-8E22-4541-9D4C-21EDAE82ED19 (device pushes NOTIFY frames:
+ *           sensor records, wear events, counters)
  */
 class BleSelChannel(
     context: Context,
@@ -32,9 +34,10 @@ class BleSelChannel(
 ) : SelChannel {
 
     companion object {
-        val SEL_SERVICE_UUID: UUID = UUID.fromString("203C3F26-0004-1000-8000-00805F9B34FB")
-        val SEL_WRITE_UUID: UUID = UUID.fromString("203C3F26-0005-1000-8000-00805F9B34FB")
-        val SEL_NOTIFY_UUID: UUID = UUID.fromString("203C3F26-0006-1000-8000-00805F9B34FB")
+        val SEL_SERVICE_UUID: UUID = UUID.fromString("0000FE41-8E22-4541-9D4C-21EDAE82ED19")
+        val SEL_WRITE_UUID: UUID = UUID.fromString("00A0FE41-8E22-4541-9D4C-21EDAE82ED19")
+        val SEL_INDICATE_UUID: UUID = UUID.fromString("00B0FE41-8E22-4541-9D4C-21EDAE82ED19")
+        val SEL_NOTIFY_UUID: UUID = UUID.fromString("03B0FE41-8E22-4541-9D4C-21EDAE82ED19")
         private const val CONNECT_TIMEOUT_MS = 20_000L
         private const val WRITE_TIMEOUT_MS = 5_000L
     }
@@ -50,6 +53,7 @@ class BleSelChannel(
     val disconnected: Flow<Int> = _disconnected
 
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
+    private var indicateCharacteristic: BluetoothGattCharacteristic? = null
     private var notifyCharacteristic: BluetoothGattCharacteristic? = null
 
     private val manager = object : BleManager(context) {
@@ -57,18 +61,24 @@ class BleSelChannel(
         override fun isRequiredServiceSupported(gatt: BluetoothGatt): Boolean {
             val service = gatt.getService(SEL_SERVICE_UUID)
             writeCharacteristic = service?.getCharacteristic(SEL_WRITE_UUID)
+            indicateCharacteristic = service?.getCharacteristic(SEL_INDICATE_UUID)
             notifyCharacteristic = service?.getCharacteristic(SEL_NOTIFY_UUID)
-            val supported = writeCharacteristic != null && notifyCharacteristic != null
+            val supported = writeCharacteristic != null &&
+                indicateCharacteristic != null && notifyCharacteristic != null
             if (!supported) Timber.w("SEL service/characteristics not found")
             return supported
         }
 
         override fun initialize() {
-            setNotificationCallback(notifyCharacteristic).with(
-                DataReceivedCallback { _, data ->
-                    data.value?.let { _incoming.tryEmit(it) }
-                }
-            )
+            // ACK/NACK frames arrive as indications; NOTIFY frames as
+            // notifications. Both feed the same incoming stream — SelProtocol
+            // dispatches them by frame type.
+            val onFrame = DataReceivedCallback { _, data ->
+                data.value?.let { _incoming.tryEmit(it) }
+            }
+            setIndicationCallback(indicateCharacteristic).with(onFrame)
+            setNotificationCallback(notifyCharacteristic).with(onFrame)
+            enableIndications(indicateCharacteristic).enqueue()
             enableNotifications(notifyCharacteristic).enqueue()
         }
 
@@ -89,6 +99,7 @@ class BleSelChannel(
 
         override fun onServicesInvalidated() {
             writeCharacteristic = null
+            indicateCharacteristic = null
             notifyCharacteristic = null
         }
     }
@@ -116,7 +127,7 @@ class BleSelChannel(
         })
     }
 
-    /** Connect and wait until service discovery + SEL notification setup finish. */
+    /** Connect and wait until service discovery + SEL indication/notification setup finish. */
     suspend fun connect(useAutoConnect: Boolean = false) {
         withTimeout(CONNECT_TIMEOUT_MS) {
             suspendCancellableCoroutine { continuation ->

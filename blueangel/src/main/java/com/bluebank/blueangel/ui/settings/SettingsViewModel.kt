@@ -41,32 +41,19 @@ class SettingsViewModel @Inject constructor(
         refresh()
     }
 
+    /**
+     * Load the user/sensor settings.
+     *
+     * The current firmware exposes no SEL command to read its NVS
+     * user_settings record, so the settings are kept locally in
+     * [AppPreferences] until the firmware adds one.
+     */
     fun refresh() {
-        if (operationCoordinator.isBusy()) {
-            _uiState.value = _uiState.value.copy(message = "设备正忙，请稍后再试")
-            return
-        }
-        val protocol = connectionManager.protocol ?: run {
-            _uiState.value = _uiState.value.copy(message = "设备未连接")
-            return
-        }
-        _uiState.value = _uiState.value.copy(loading = true)
-        viewModelScope.launch {
-            runCatching { SelManager(protocol).getUserSettings() }
-                .onSuccess {
-                    _uiState.value = _uiState.value.copy(
-                        settings = it,
-                        loading = false,
-                        message = null,
-                    )
-                }
-                .onFailure {
-                    _uiState.value = _uiState.value.copy(
-                        loading = false,
-                        message = ErrorMessageMapper.from(it),
-                    )
-                }
-        }
+        _uiState.value = _uiState.value.copy(
+            settings = preferences.userSettings,
+            loading = false,
+            message = null,
+        )
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
@@ -93,6 +80,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 SelManager(protocol).eraseSettings()
+                preferences.userSettings = UserSettings()
                 _uiState.value = _uiState.value.copy(message = "设备设置已恢复默认")
                 refresh()
             } catch (error: Throwable) {
@@ -104,34 +92,13 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun saveSettings(settings: UserSettings, afterSuccess: () -> Unit = {}) {
-        val protocol = connectionManager.protocol ?: run {
-            _uiState.value = _uiState.value.copy(message = "设备未连接")
-            return
-        }
-        if (!operationCoordinator.tryStart(OperationCoordinator.Operation.SETTINGS)) {
-            _uiState.value = _uiState.value.copy(message = "当前有设备操作正在进行")
-            return
-        }
-        _uiState.value = _uiState.value.copy(loading = true)
-        viewModelScope.launch {
-            try {
-                SelManager(protocol).setUserSettings(settings)
-                _uiState.value = _uiState.value.copy(
-                    settings = settings,
-                    loading = false,
-                    message = "设置已保存",
-                )
-                afterSuccess()
-            } catch (error: Throwable) {
-                _uiState.value = _uiState.value.copy(
-                    loading = false,
-                    message = ErrorMessageMapper.from(error),
-                )
-            } finally {
-                operationCoordinator.finish(OperationCoordinator.Operation.SETTINGS)
-            }
-        }
+        // No firmware settings command yet: persist locally only.
+        preferences.userSettings = settings
+        _uiState.value = _uiState.value.copy(
+            settings = settings,
+            loading = false,
+            message = "设置已保存（暂存本机，待固件支持下发到设备）",
+        )
+        afterSuccess()
     }
 }
-
-

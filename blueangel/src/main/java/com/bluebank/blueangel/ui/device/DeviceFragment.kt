@@ -72,8 +72,8 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         binding.calibrationButton.setOnClickListener { findNavController().navigate(R.id.calibrationFragment) }
         binding.otaButton.setOnClickListener { findNavController().navigate(R.id.otaFragment) }
         binding.logButton.setOnClickListener { findNavController().navigate(R.id.logFragment) }
-        binding.simulateUvButton.setOnClickListener { viewModel.simulateUvAlert() }
-        binding.simulateErrorButton.setOnClickListener { viewModel.simulateDeviceError() }
+        binding.simulateUvButton.setOnClickListener { viewModel.simulateUvRecord() }
+        binding.simulateErrorButton.setOnClickListener { viewModel.simulateWearEvent() }
         binding.disconnectButton.setOnClickListener {
             viewModel.disconnect()
             startActivity(Intent(requireContext(), ScannerActivity::class.java))

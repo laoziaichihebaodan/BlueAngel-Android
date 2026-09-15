@@ -40,11 +40,11 @@
         <Button android:id="@+id/simulate_uv_button"
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="20dp" android:text="模拟高紫外线通知" />
+            android:layout_marginTop="20dp" android:text="模拟UV数据推送" />
         <Button android:id="@+id/simulate_error_button"
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="模拟设备错误通知" />
+            android:text="模拟佩戴事件推送" />
         <Button android:id="@+id/disconnect_button"
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="match_parent" android:layout_height="wrap_content"

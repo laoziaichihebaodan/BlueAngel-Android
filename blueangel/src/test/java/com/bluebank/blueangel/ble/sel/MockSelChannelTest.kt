@@ -8,16 +8,27 @@ import org.junit.Test
 class MockSelChannelTest {
 
     @Test
-    fun `mock returns deterministic sync records`() = runTest {
+    fun `acquisition toggle then timestamp probe`() = runTest {
         val protocol = SelProtocol(MockSelChannel(), backgroundScope)
         protocol.start()
         val sel = SelManager(protocol)
 
-        val records = sel.fetchRecords(SensorType.UV, sinceTs = 0, maxCount = 4)
+        // Not acquiring yet: the firmware NACKs the probe.
+        assertTrue(runCatching { sel.getAcquisitionTimestamp() }.exceptionOrNull() is SelNackException)
 
-        assertEquals(4, records.size)
-        assertEquals(SensorType.UV, records.first().sensor)
-        assertTrue(records.zipWithNext().all { it.first.timestamp < it.second.timestamp })
+        sel.toggleAcquisition()
+        val startTs = sel.getAcquisitionTimestamp()
+        assertTrue(startTs > 0)
+    }
+
+    @Test
+    fun `set imu enabled is acked`() = runTest {
+        val protocol = SelProtocol(MockSelChannel(), backgroundScope)
+        protocol.start()
+        val sel = SelManager(protocol)
+
+        sel.setImuEnabled(false) // would throw on NACK/timeout
+        sel.setImuEnabled(true)
     }
 
     @Test
@@ -34,13 +45,10 @@ class MockSelChannelTest {
     }
 
     @Test
-    fun `mock user settings persist`() = runTest {
-        val protocol = SelProtocol(MockSelChannel(), backgroundScope)
-        protocol.start()
-        val sel = SelManager(protocol)
-
-        assertEquals(30, sel.getUserSettings().bleSyncIntervalMin)
-        sel.setUserSettings(UserSettings(bleSyncIntervalMin = 5))
-        assertEquals(5, sel.getUserSettings().bleSyncIntervalMin)
+    fun `user settings round-trip locally`() {
+        // The firmware has no settings command; UserSettings encode/decode is
+        // still used for the app-local persistence.
+        val encoded = UserSettings(bleSyncIntervalMin = 5).encode()
+        assertEquals(5, UserSettings.decode(encoded).bleSyncIntervalMin)
     }
 }

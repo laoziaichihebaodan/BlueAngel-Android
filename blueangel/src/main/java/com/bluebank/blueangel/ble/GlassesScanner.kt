@@ -34,7 +34,7 @@ class GlassesScanner(private val context: Context) {
 
     companion object {
         /** SEL GATT service UUID (matches firmware sel_ble.c). */
-        val SEL_SERVICE_UUID: UUID = UUID.fromString("203C3F26-0004-1000-8000-00805F9B34FB")
+        val SEL_SERVICE_UUID: UUID = UUID.fromString("0000FE41-8E22-4541-9D4C-21EDAE82ED19")
 
         /** Firmware advertises with this device name (CONFIG_BT_DEVICE_NAME). */
 //        const val DEVICE_NAME_PREFIX = "BLUEANGEL"

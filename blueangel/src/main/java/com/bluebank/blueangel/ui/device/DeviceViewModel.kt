@@ -139,8 +139,8 @@ class DeviceViewModel @Inject constructor(
         }
     }
 
-    fun simulateUvAlert() = connectionManager.simulateUvAlert()
-    fun simulateDeviceError() = connectionManager.simulateDeviceError()
+    fun simulateUvRecord() = connectionManager.simulateUvRecord()
+    fun simulateWearEvent() = connectionManager.simulateWearEvent()
     fun disconnect() = connectionManager.disconnect()
 }
 

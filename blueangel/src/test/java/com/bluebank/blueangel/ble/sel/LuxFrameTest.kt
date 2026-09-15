@@ -16,7 +16,7 @@ class LuxFrameTest {
     }
 
     @Test
-    fun `encode produces LUX header and big-endian crc`() {
+    fun `encode produces LUX header and little-endian crc`() {
         val frame = LuxFrame.command(group = 0x00, command = 0x00) // get fw version
         val bytes = frame.encode()
 
@@ -27,6 +27,11 @@ class LuxFrameTest {
         assertEquals(0x00.toByte(), bytes[4]) // CMD
         assertEquals(2.toByte(), bytes[5])    // payload len = group + cmd
         assertEquals(6 + 2 + 2, bytes.size)   // header + payload + crc
+
+        // The CRC is on the wire little-endian: low byte first (GlassLab).
+        val crc = Crc16.compute(bytes, 0, bytes.size - 2)
+        assertEquals((crc and 0xFF).toByte(), bytes[bytes.size - 2])
+        assertEquals((crc shr 8).toByte(), bytes[bytes.size - 1])
     }
 
     @Test
@@ -60,16 +65,31 @@ class LuxFrameTest {
     }
 
     @Test
-    fun `ack payload layout`() {
-        // ACK for get_battery: result 0x00 + [pct, mah_lo, mah_hi]
+    fun `ack payload echoes group and command`() {
+        // GlassLab ACK for get_battery: [group][cmd][pct, mah_lo, mah_hi]
         val ack = LuxFrame(
             address = LuxFrame.ADDR_DEV_TO_HOST,
             type = LuxFrame.Type.ACK,
-            payload = byteArrayOf(0x00, 100, 0, 0),
+            payload = byteArrayOf(0x00, 0x07, 100, 0, 0),
         )
         val parsed = LuxFrame.parse(ack.encode())
         assertNotNull(parsed)
         assertEquals(LuxFrame.Type.ACK, parsed!!.type)
-        assertTrue(parsed.payload.contentEquals(byteArrayOf(0x00, 100, 0, 0)))
+        assertEquals(0x00, parsed.group)
+        assertEquals(0x07, parsed.command)
+        assertTrue(parsed.payload.contentEquals(byteArrayOf(0x00, 0x07, 100, 0, 0)))
+    }
+
+    @Test
+    fun `notify payload exposes record id timestamp and body`() {
+        // NOTIFY: [record_id][ts LE32][body]
+        val notify = LuxFrame(
+            address = LuxFrame.ADDR_DEV_TO_HOST,
+            type = LuxFrame.Type.NOTIFY,
+            payload = byteArrayOf(42, 0x01, 0x00, 0x00, 0x00, 0x55),
+        )
+        assertEquals(42, notify.recordId)
+        assertEquals(1L, notify.recordTimestamp)
+        assertArrayEquals(byteArrayOf(0x55), notify.recordBody)
     }
 }

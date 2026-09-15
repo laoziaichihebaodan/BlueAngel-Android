@@ -8,13 +8,19 @@ import java.nio.ByteOrder
  *
  * Layout (see firmware sel_protocol.c):
  * ```
- *  'L' 'U' 'X' | addr | type | len | payload[len] | crc_hi | crc_lo
+ *  'L' 'U' 'X' | addr | type | len | payload[len] | crc_lo | crc_hi
  * ```
- * - addr: high nibble = destination, low nibble = source.
+ * - addr: high nibble = source, low nibble = destination.
  *         host -> device = 0x40, device -> host = 0x04.
  * - type: CMD(0) / ACK(1) / NACK(2) / NOTIFY(3).
- * - payload of CMD/ACK: [group, cmd, ...params]; ACK payload[0] is result (0x00).
- * - CRC-16/CCITT (poly 0x1021, init 0xFFFF) over everything before the CRC, big-endian.
+ * - CMD payload:  [group, cmd, ...params]
+ * - ACK payload:  [group, cmd, ...response data] (GlassLab convention: the
+ *   device echoes the group/cmd it is acknowledging, then the handler output).
+ * - NACK payload: [reason]
+ * - NOTIFY payload: [record_id, ts(4 LE), ...record body] (sensor data pushed
+ *   by the firmware ble_sync module).
+ * - CRC-16/CCITT (poly 0x1021, init 0xFFFF) over everything before the CRC,
+ *   sent little-endian (low byte first), matching the GlassLab host.
  */
 class LuxFrame(
     val address: Int,
@@ -40,21 +46,36 @@ class LuxFrame(
         out.put(payload.size.toByte())
         out.put(payload)
         val crc = Crc16.compute(out.array(), 0, bodyLen)
-        out.put((crc shr 8).toByte()).put(crc.toByte())
+        // On the wire the CRC is little-endian: low byte first.
+        out.put(crc.toByte()).put((crc shr 8).toByte())
         return out.array()
     }
 
-    /** Command group id (payload[0]); valid for CMD/ACK/NOTIFY frames. */
+    /** Command group id (payload[0]); valid for CMD/ACK frames. */
     val group: Int get() = payload.getOrElse(0) { 0 }.toInt() and 0xFF
 
-    /** Command id (payload[1]); valid for CMD/ACK/NOTIFY frames. */
+    /** Command id (payload[1]); valid for CMD/ACK frames. */
     val command: Int get() = payload.getOrElse(1) { 0 }.toInt() and 0xFF
+
+    /** NOTIFY record id (payload[0]); valid for NOTIFY frames. */
+    val recordId: Int get() = payload.getOrElse(0) { 0 }.toInt() and 0xFF
+
+    /** NOTIFY record timestamp in unix seconds (payload[1..4], little-endian). */
+    val recordTimestamp: Long
+        get() = if (payload.size >= 5) {
+            ByteBuffer.wrap(payload, 1, 4).order(ByteOrder.LITTLE_ENDIAN)
+                .int.toLong() and 0xFFFFFFFFL
+        } else 0L
+
+    /** NOTIFY record body (payload after [record_id][ts]). */
+    val recordBody: ByteArray
+        get() = if (payload.size > 5) payload.copyOfRange(5, payload.size) else byteArrayOf()
 
     override fun equals(other: Any?): Boolean =
         other is LuxFrame && address == other.address && type == other.type &&
             payload.contentEquals(other.payload)
 
-    override fun hashCode(): Int = 31 * (31 * address + type.value) + payload.contentHashCode()
+    override fun hashCode() = 31 * (31 * address + type.value) + payload.contentHashCode()
 
     override fun toString(): String =
         "LuxFrame(addr=0x%02X, type=%s, payload=%s)".format(
@@ -72,7 +93,7 @@ class LuxFrame(
         private const val HEADER_SIZE = 6
         private const val CRC_SIZE = 2
 
-        /** NACK reason codes (firmware §11). */
+        /** NACK reason codes (firmware sel_protocol.c). */
         const val NACK_INVALID_DATA_LEN = 0x00
         const val NACK_INVALID_COMMAND = 0x01
         const val NACK_INVALID_MODE = 0x02
@@ -87,8 +108,9 @@ class LuxFrame(
             val len = bytes[5].toInt() and 0xFF
             if (bytes.size != HEADER_SIZE + len + CRC_SIZE) return null
             val expected = Crc16.compute(bytes, 0, HEADER_SIZE + len)
-            val actual = ((bytes[HEADER_SIZE + len].toInt() and 0xFF) shl 8) or
-                (bytes[HEADER_SIZE + len + 1].toInt() and 0xFF)
+            // CRC arrives little-endian: low byte first.
+            val actual = (bytes[HEADER_SIZE + len].toInt() and 0xFF) or
+                ((bytes[HEADER_SIZE + len + 1].toInt() and 0xFF) shl 8)
             if (expected != actual) return null
             val type = Type.of(bytes[4].toInt() and 0xFF) ?: return null
             return LuxFrame(

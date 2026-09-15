@@ -11,12 +11,9 @@ interface SensorRecordDao {
     @Insert
     suspend fun insertAll(records: List<SensorRecordEntity>)
 
-    @Query("SELECT MAX(timestamp) FROM sensor_records WHERE sensor = :sensorId")
-    suspend fun lastTimestamp(sensorId: Int): Long?
+    @Query("SELECT * FROM sensor_records WHERE recordId = :recordId ORDER BY timestamp DESC LIMIT :limit")
+    fun observeRecent(recordId: Int, limit: Int = 100): Flow<List<SensorRecordEntity>>
 
-    @Query("SELECT * FROM sensor_records WHERE sensor = :sensorId ORDER BY timestamp DESC LIMIT :limit")
-    fun observeRecent(sensorId: Int, limit: Int = 100): Flow<List<SensorRecordEntity>>
-
-    @Query("SELECT COUNT(*) FROM sensor_records WHERE sensor = :sensorId")
-    fun observeCount(sensorId: Int): Flow<Int>
+    @Query("SELECT COUNT(*) FROM sensor_records WHERE recordId = :recordId")
+    fun observeCount(recordId: Int): Flow<Int>
 }

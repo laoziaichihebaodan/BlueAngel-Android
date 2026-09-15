@@ -144,16 +144,16 @@ class ConnectionManager @Inject constructor(
         autoReconnect = true
     }
 
-    /** Development helper: simulate a high UV exposure notification in mock mode. */
-    fun simulateUvAlert() {
+    /** Development helper: simulate an aggregated UV record push in mock mode. */
+    fun simulateUvRecord() {
         val mock = channel as? MockSelChannel ?: return
-        scope.launch { mock.emitUvHighAlert() }
+        scope.launch { mock.emitUvAggRecord() }
     }
 
-    /** Development helper: simulate a device error notification in mock mode. */
-    fun simulateDeviceError() {
+    /** Development helper: simulate a wear event push in mock mode. */
+    fun simulateWearEvent() {
         val mock = channel as? MockSelChannel ?: return
-        scope.launch { mock.emitDeviceError() }
+        scope.launch { mock.emitWearEvent() }
     }
 
     companion object {

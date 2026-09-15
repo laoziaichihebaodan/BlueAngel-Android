@@ -19,13 +19,13 @@ import timber.log.Timber
  *
  * The firmware (sel_protocol.c) has a single TX buffer and a single RX state
  * machine, so commands must be executed strictly one-at-a-time: write a CMD
- * frame, wait for the matching ACK/NACK on the Notify characteristic, then
+ * frame, wait for the matching ACK/NACK on the Indicate characteristic, then
  * proceed to the next command.
  *
  * This class implements an actor: callers [send] commands into a [Channel];
  * a single consumer coroutine executes them sequentially. NOTIFY frames
- * (device-initiated: UV alerts, error reports) bypass the queue and are
- * emitted on [events].
+ * (device-initiated sensor records pushed by the firmware ble_sync module on
+ * the Notify characteristic) bypass the queue and are emitted on [events].
  */
 class SelProtocol(
     private val channel: SelChannel,
@@ -34,11 +34,16 @@ class SelProtocol(
 
     /** Asynchronous device-initiated events (NOTIFY frames). */
     sealed interface SelEvent {
-        /** A NOTIFY frame: [group], [command], [data] = payload after group/cmd. */
-        data class Notify(val group: Int, val command: Int, val data: ByteArray) : SelEvent {
-            override fun equals(other: Any?) = other is Notify && group == other.group &&
-                command == other.command && data.contentEquals(other.data)
-            override fun hashCode() = 31 * (31 * group + command) + data.contentHashCode()
+        /**
+         * A NOTIFY frame carrying one FCB record: [recordId] is the FCB record
+         * ID (firmware fcb_ids.h, see [SelCommands] RECORD_*), [timestamp] the
+         * record time in unix seconds, [data] the record body (the record
+         * payload with its leading timestamp stripped, as sent by the firmware).
+         */
+        data class Notify(val recordId: Int, val timestamp: Long, val data: ByteArray) : SelEvent {
+            override fun equals(other: Any?) = other is Notify && recordId == other.recordId &&
+                timestamp == other.timestamp && data.contentEquals(other.data)
+            override fun hashCode() = 31 * (31 * recordId + timestamp.hashCode()) + data.contentHashCode()
         }
 
         /** The link dropped; all queued commands failed. */
@@ -75,7 +80,7 @@ class SelProtocol(
     /**
      * Enqueue a command and suspend until the device answers.
      *
-     * @return ACK payload after the leading 0x00 result byte.
+     * @return ACK payload after the echoed [group][cmd] bytes.
      * @throws SelNackException device rejected the command.
      * @throws SelTimeoutException no answer within [timeoutMs].
      * @throws SelDisconnectedException link lost while queued or in flight.
@@ -129,9 +134,20 @@ class SelProtocol(
                     Timber.w("SEL: unexpected ACK, no pending command")
                     return
                 }
-                // ACK payload: [0x00 result, ...data]
-                val data = if (frame.payload.size > 1) {
-                    frame.payload.copyOfRange(1, frame.payload.size)
+                // ACK payload: [group][cmd][...data] (echo of the command).
+                if (frame.payload.size < 2) {
+                    Timber.w("SEL: malformed ACK payload (%d bytes)", frame.payload.size)
+                    return
+                }
+                if (frame.group != env.frame.group || frame.command != env.frame.command) {
+                    Timber.w(
+                        "SEL: ACK echo mismatch (got %d/%d, expected %d/%d)",
+                        frame.group, frame.command, env.frame.group, env.frame.command,
+                    )
+                    return
+                }
+                val data = if (frame.payload.size > 2) {
+                    frame.payload.copyOfRange(2, frame.payload.size)
                 } else {
                     byteArrayOf()
                 }
@@ -140,17 +156,21 @@ class SelProtocol(
 
             LuxFrame.Type.NACK -> {
                 val env = pending ?: return
-                val reason = frame.payload.firstOrNull()?.toInt() ?: -1
+                val reason = frame.payload.firstOrNull()?.toInt()?.and(0xFF) ?: -1
                 env.result.completeExceptionally(SelNackException(reason))
             }
 
             LuxFrame.Type.NOTIFY -> {
+                // NOTIFY payload: [record_id][ts(4 LE)][record body]
+                if (frame.payload.size < 5) {
+                    Timber.w("SEL: malformed NOTIFY payload (%d bytes)", frame.payload.size)
+                    return
+                }
                 _events.tryEmit(
                     SelEvent.Notify(
-                        group = frame.group,
-                        command = frame.command,
-                        data = if (frame.payload.size > 2)
-                            frame.payload.copyOfRange(2, frame.payload.size) else byteArrayOf(),
+                        recordId = frame.recordId,
+                        timestamp = frame.recordTimestamp,
+                        data = frame.recordBody,
                     )
                 )
             }

@@ -3,17 +3,6 @@ package com.bluebank.blueangel.ble.sel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Aggregated sensor record pulled from the device FCB log. */
-data class SensorRecord(
-    val sensor: SensorType,
-    val timestamp: Long,
-    val body: ByteArray,
-) {
-    override fun equals(other: Any?) = other is SensorRecord && sensor == other.sensor &&
-        timestamp == other.timestamp && body.contentEquals(other.body)
-    override fun hashCode() = 31 * (31 * sensor.hashCode() + timestamp.hashCode()) + body.contentHashCode()
-}
-
 /** Calibration state of one sensor. */
 data class CalibrationStatus(
     val sensor: SensorType,
@@ -22,13 +11,22 @@ data class CalibrationStatus(
 )
 
 /**
- * High-level SEL API. All functions are suspending and serialized through
- * the [SelProtocol] queue; callers never deal with frames.
+ * High-level SEL API, aligned with the firmware command table
+ * (BlueAngel src/middleware/sel/sel_cmds.c).
+ *
+ * All functions are suspending and serialized through the [SelProtocol]
+ * queue; callers never deal with frames.
+ *
+ * Sensor data sync is NOT pull-based: the firmware pushes aggregated FCB
+ * records as NOTIFY frames (see [SelProtocol.events]); there are no
+ * fetch/confirm commands.
  *
  * This is intentionally a lightweight facade created from the active protocol,
  * not a Hilt singleton: the protocol instance changes after reconnect.
  */
 class SelManager(private val protocol: SelProtocol) {
+
+    // ---- Group 0: system ----
 
     suspend fun getFirmwareVersion(): String =
         String(send(SelCommands.GROUP_SYSTEM, SelCommands.CMD_GET_FW_VERSION))
@@ -37,7 +35,7 @@ class SelManager(private val protocol: SelProtocol) {
         String(send(SelCommands.GROUP_SYSTEM, SelCommands.CMD_GET_HW_VERSION))
 
     suspend fun getSerialNumber(): String =
-        String(send(SelCommands.GROUP_SYSTEM, SelCommands.CMD_GET_SERIAL)).trim('\u0000')
+        String(send(SelCommands.GROUP_SYSTEM, SelCommands.CMD_GET_SERIAL)).trim(0.toChar())
 
     suspend fun getDeviceTime(): Long {
         val data = send(SelCommands.GROUP_SYSTEM, SelCommands.CMD_GET_TIME)
@@ -50,6 +48,7 @@ class SelManager(private val protocol: SelProtocol) {
         send(SelCommands.GROUP_SYSTEM, SelCommands.CMD_SET_TIME, params)
     }
 
+    /** ACK payload: [pct, mah_lo, mah_hi]; returns the percentage. */
     suspend fun getBatteryLevel(): Int {
         val data = send(SelCommands.GROUP_SYSTEM, SelCommands.CMD_GET_BATTERY)
         return data.firstOrNull()?.toInt()?.and(0xFF) ?: -1
@@ -59,27 +58,37 @@ class SelManager(private val protocol: SelProtocol) {
         send(SelCommands.GROUP_SYSTEM, SelCommands.CMD_ERASE_SETTINGS)
     }
 
-    suspend fun fetchRecords(
-        sensor: SensorType,
-        sinceTs: Long,
-        maxCount: Int = 32,
-    ): List<SensorRecord> {
-        val params = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
-            .put(sensor.id.toByte())
-            .putInt(sinceTs.toInt())
-            .putShort(maxCount.toShort())
-            .array()
-        val data = send(SelCommands.GROUP_DATA_SYNC, SelCommands.CMD_SYNC_FETCH, params)
-        return parseRecords(sensor, data)
+    // ---- Group 1: acquisition ----
+
+    /**
+     * Acquisition start timestamp in unix seconds.
+     *
+     * The firmware NACKs this command while acquisition is off, so callers can
+     * use it as an acquisition-state probe.
+     */
+    suspend fun getAcquisitionTimestamp(): Long {
+        val data = send(SelCommands.GROUP_ACQUISITION, SelCommands.CMD_GET_ACQUISITION_TIMESTAMP)
+        return ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
     }
 
-    suspend fun confirmSync(sensor: SensorType, lastTs: Long) {
-        val params = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
-            .put(sensor.id.toByte())
-            .putInt(lastTs.toInt())
-            .array()
-        send(SelCommands.GROUP_DATA_SYNC, SelCommands.CMD_SYNC_CONFIRM, params)
+    /** Flip the device acquisition state (start <-> stop). */
+    suspend fun toggleAcquisition() {
+        send(SelCommands.GROUP_ACQUISITION, SelCommands.CMD_TOGGLE_ACQUISITION)
     }
+
+    // ---- Group 3: sensors ----
+
+    /** Enable/disable the IMU sensor on the device. */
+    suspend fun setImuEnabled(enabled: Boolean) {
+        send(
+            SelCommands.GROUP_SENSORS,
+            SelCommands.CMD_SET_ENABLED_SENSORS,
+            byteArrayOf(if (enabled) 1 else 0),
+        )
+    }
+
+    // ---- Group 2: calibration (not implemented in firmware yet; NACKs on a
+    // real device, answered by MockSelChannel for development) ----
 
     suspend fun startCalibration(sensor: SensorType) {
         send(
@@ -107,26 +116,6 @@ class SelManager(private val protocol: SelProtocol) {
         }
     }
 
-    suspend fun getUserSettings(): UserSettings =
-        UserSettings.decode(send(SelCommands.GROUP_USER_SETTINGS, SelCommands.CMD_SETTINGS_GET))
-
-    suspend fun setUserSettings(settings: UserSettings) {
-        send(SelCommands.GROUP_USER_SETTINGS, SelCommands.CMD_SETTINGS_SET, settings.encode())
-    }
-
     private suspend fun send(group: Int, command: Int, params: ByteArray = byteArrayOf()) =
         protocol.send(group, command, params)
-
-    private fun parseRecords(sensor: SensorType, data: ByteArray): List<SensorRecord> {
-        val out = mutableListOf<SensorRecord>()
-        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-        while (buf.remaining() >= 5) {
-            val ts = buf.int.toLong() and 0xFFFFFFFFL
-            val len = buf.get().toInt() and 0xFF
-            if (buf.remaining() < len) break
-            val body = ByteArray(len).also { buf.get(it) }
-            out.add(SensorRecord(sensor, ts, body))
-        }
-        return out
-    }
 }

@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 class SelProtocolTest {
 
     @Test
-    fun `command returns ack payload`() = runTest {
+    fun `command returns ack payload after the echoed group and command`() = runTest {
         val protocol = SelProtocol(MockSelChannel(), backgroundScope)
         protocol.start()
 
@@ -57,7 +57,7 @@ class SelProtocolTest {
     }
 
     @Test
-    fun `notify frames are emitted as events without blocking the queue`() = runTest {
+    fun `notify frames are emitted as record events without blocking the queue`() = runTest {
         val channel = MockSelChannel()
         val protocol = SelProtocol(channel, backgroundScope)
         protocol.start()
@@ -66,12 +66,13 @@ class SelProtocolTest {
         val received = async { protocol.events.first() }
         advanceUntilIdle() // let the subscriber start
 
-        channel.emitNotify(group = 0x05, command = 0x01, byteArrayOf(42))
+        channel.emitRecord(recordId = SelCommands.RECORD_WEAR_EVENT, timestamp = 1000, body = byteArrayOf(1))
         advanceUntilIdle() // deliver the frame
 
         val event = received.await() as SelProtocol.SelEvent.Notify
-        assertEquals(0x05, event.group)
-        assertEquals(42, event.data[0].toInt())
+        assertEquals(SelCommands.RECORD_WEAR_EVENT, event.recordId)
+        assertEquals(1000L, event.timestamp)
+        assertEquals(1, event.data[0].toInt())
     }
 
     @Test
