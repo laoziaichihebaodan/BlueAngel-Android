@@ -115,7 +115,6 @@ class ScannerActivity : AppCompatActivity() {
                     binding.status.text = when (state) {
                         ConnectionManager.State.DISCONNECTED -> "未连接"
                         ConnectionManager.State.CONNECTING -> "正在连接…"
-                        ConnectionManager.State.BONDING -> "正在配对，请留意系统弹窗…"
                         ConnectionManager.State.READY -> "连接成功"
                     }
                     if (state == ConnectionManager.State.READY) openMain()

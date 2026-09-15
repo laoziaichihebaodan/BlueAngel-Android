@@ -31,7 +31,7 @@ class ConnectionManager @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
 
-    enum class State { DISCONNECTED, CONNECTING, BONDING, READY }
+    enum class State { DISCONNECTED, CONNECTING, READY }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs: SharedPreferences =
@@ -66,13 +66,8 @@ class ConnectionManager @Inject constructor(
                 return
             }
 
-            if (!BondingHelper.isBonded(device)) {
-                _state.value = State.BONDING
-                val bonded = BondingHelper.bond(context, device)
-                if (!bonded) throw SelDisconnectedException("配对失败或已取消")
-            }
-
-            _state.value = State.CONNECTING
+            // 让 BleManager 自动处理配对，而不是手动调用 createBond()
+            // 这与 sample 模块的 McuMgrBleTransport 行为一致
             val bleChannel = BleSelChannel(context, device)
             channel = bleChannel
             monitorDisconnects(bleChannel, device)

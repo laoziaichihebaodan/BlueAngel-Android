@@ -48,7 +48,6 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                     binding.connectionState.text = when (state) {
                         ConnectionManager.State.READY -> "已连接"
                         ConnectionManager.State.CONNECTING -> "正在连接"
-                        ConnectionManager.State.BONDING -> "正在配对"
                         ConnectionManager.State.DISCONNECTED -> "已断开"
                     }
                 }
