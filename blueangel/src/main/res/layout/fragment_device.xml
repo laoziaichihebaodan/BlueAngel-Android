@@ -26,6 +26,23 @@
         <TextView android:id="@+id/battery" style="@style/TextAppearance.Material3.BodyLarge"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:text="电量: -" />
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+            <TextView android:id="@+id/device_time" style="@style/TextAppearance.Material3.BodyLarge"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="设备时间: -" />
+            <Button android:id="@+id/sync_time_button"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="同步时间" />
+        </LinearLayout>
+
         <Button android:id="@+id/sync_button" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:layout_marginTop="20dp" android:text="数据同步" />
         <Button android:id="@+id/sensor_settings_button" android:layout_width="match_parent"

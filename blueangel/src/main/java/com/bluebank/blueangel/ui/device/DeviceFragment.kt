@@ -37,6 +37,10 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                     } else {
                         "电量: -"
                     }
+                    binding.deviceTime.text = "设备时间: ${state.deviceTime}"
+                    binding.syncTimeButton.isEnabled = !state.syncingTime
+                    binding.syncTimeButton.text = if (state.syncingTime) "同步中..." else "同步时间"
+                    
                     state.error?.let { binding.connectionState.text = it }
                 }
             }
@@ -66,6 +70,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
             }
         }
 
+        binding.syncTimeButton.setOnClickListener { viewModel.syncTime() }
         binding.syncButton.setOnClickListener { findNavController().navigate(R.id.syncFragment) }
         binding.sensorSettingsButton.setOnClickListener { findNavController().navigate(R.id.sensorSettingsFragment) }
         binding.calibrationButton.setOnClickListener { findNavController().navigate(R.id.calibrationFragment) }

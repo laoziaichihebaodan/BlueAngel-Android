@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.inject.Inject
 
 @HiltViewModel
@@ -26,7 +29,9 @@ class DeviceViewModel @Inject constructor(
         val hardwareVersion: String = "-",
         val serialNumber: String = "-",
         val batteryPercent: Int = -1,
+        val deviceTime: String = "-",
         val loading: Boolean = false,
+        val syncingTime: Boolean = false,
         val error: String? = null,
     )
 
@@ -36,9 +41,8 @@ class DeviceViewModel @Inject constructor(
     val connectionState = connectionManager.state
     val activeOperation = operationCoordinator.activeOperation
 
-//    init {
-//        refresh()
-//    }
+    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+
     private var refreshJob: Job? = null
     fun refresh() {
         // 防止 init/onResume 或快速重复点击导致重复刷新。
@@ -106,6 +110,15 @@ class DeviceViewModel @Inject constructor(
                     _uiState.update { it.copy(batteryPercent = value) }
                 }
 
+                readValue(
+                    name = "设备时间",
+                    errors = errors,
+                    block = { sel.getDeviceTime() },
+                ) { timestamp ->
+                    val formattedTime = dateFormat.format(Date(timestamp * 1000L))
+                    _uiState.update { it.copy(deviceTime = formattedTime) }
+                }
+
                 _uiState.update {
                     it.copy(
                         error = errors
@@ -115,6 +128,42 @@ class DeviceViewModel @Inject constructor(
                 }
             } finally {
                 _uiState.update { it.copy(loading = false) }
+            }
+        }
+    }
+
+    fun syncTime() {
+        if (_uiState.value.syncingTime) return
+
+        val protocol = connectionManager.protocol
+        if (protocol == null) {
+            _uiState.update { it.copy(error = "设备未连接") }
+            return
+        }
+
+        viewModelScope.launch {
+            val sel = SelManager(protocol)
+            _uiState.update { it.copy(syncingTime = true, error = null) }
+
+            try {
+                sel.syncTime()
+                // 同步成功后重新读取设备时间
+                val timestamp = sel.getDeviceTime()
+                val formattedTime = dateFormat.format(Date(timestamp * 1000L))
+                _uiState.update {
+                    it.copy(
+                        deviceTime = formattedTime,
+                        error = "时间同步成功"
+                    )
+                }
+                Timber.i("Time synced successfully: %s", formattedTime)
+            } catch (error: Throwable) {
+                Timber.w(error, "Time sync failed")
+                _uiState.update {
+                    it.copy(error = "时间同步失败：")
+                }
+            } finally {
+                _uiState.update { it.copy(syncingTime = false) }
             }
         }
     }
@@ -135,7 +184,7 @@ class DeviceViewModel @Inject constructor(
             onSuccess(block())
         } catch (error: Throwable) {
             Timber.w(error, "read %s failed", name)
-            errors.add("$name：${ErrorMessageMapper.from(error)}")
+            errors.add("name：{ErrorMessageMapper.from(error)}")
         }
     }
 
@@ -143,5 +192,3 @@ class DeviceViewModel @Inject constructor(
     fun simulateWearEvent() = connectionManager.simulateWearEvent()
     fun disconnect() = connectionManager.disconnect()
 }
-
-
