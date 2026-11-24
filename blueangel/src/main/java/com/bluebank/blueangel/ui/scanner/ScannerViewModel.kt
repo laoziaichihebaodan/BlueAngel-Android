@@ -45,9 +45,15 @@ class ScannerViewModel @Inject constructor(
         scanJob = viewModelScope.launch {
             try {
                 scanner.scan().collect { found ->
-                    // Keep one entry per device, strongest signal first.
-                    _devices.value = (_devices.value.filter { it.device.address != found.device.address } + found)
-                        .sortedByDescending { it.rssi / RSSI_BUCKET }
+                    // Preserve discovery order; RSSI fluctuates and must not move rows.
+                    val devices = _devices.value.toMutableList()
+                    val index = devices.indexOfFirst { it.device.address == found.device.address }
+                    if (index >= 0) {
+                        devices[index] = found
+                    } else {
+                        devices += found
+                    }
+                    _devices.value = devices
                 }
             } catch (t: Throwable) {
                 Timber.e(t, "scan failed")
@@ -79,10 +85,5 @@ class ScannerViewModel @Inject constructor(
 
     override fun onCleared() {
         stopScan()
-    }
-
-    private companion object {
-        /** Coarse ordering so rows do not jump on every small RSSI change. */
-        const val RSSI_BUCKET = 10
     }
 }
