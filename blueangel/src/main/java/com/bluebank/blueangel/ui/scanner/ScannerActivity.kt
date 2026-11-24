@@ -7,154 +7,171 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.bluebank.blueangel.data.preferences.AppPreferences
 import com.bluebank.blueangel.ble.ConnectionManager
 import com.bluebank.blueangel.databinding.ActivityScannerBinding
 import com.bluebank.blueangel.ui.MainActivity
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 
 /**
- * Launcher screen. Intro, BLE permission, Bluetooth-off state and scanning are
- * all UI states of this single Activity, exactly to keep onboarding simple.
+ * Launcher screen: pick the glasses to work with. Bluetooth permission and
+ * the Bluetooth-off case are states of this screen rather than separate
+ * steps, and the glasses used last time are one tap away.
  */
 @AndroidEntryPoint
 class ScannerActivity : AppCompatActivity() {
-
-    @Inject lateinit var preferences: AppPreferences
 
     private val viewModel: ScannerViewModel by viewModels()
 
     private lateinit var binding: ActivityScannerBinding
     private lateinit var adapter: DeviceListAdapter
     private var mainLaunched = false
-    private var scanRequested = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { updateUi() }
+    ) { updateAccess() }
 
     private val enableBluetoothLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { updateUi() }
+    ) { updateAccess() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         binding = ActivityScannerBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        adapter = DeviceListAdapter { discovered ->
-            viewModel.stopScan()
-            binding.status.text = "正在连接 ${discovered.name ?: discovered.device.address}…"
-            viewModel.connect(discovered.device)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val side = (16 * resources.displayMetrics.density).toInt()
+            view.setPadding(side + bars.left, bars.top, side + bars.right, bars.bottom)
+            insets
         }
+
+        adapter = DeviceListAdapter { viewModel.connect(it) }
         binding.deviceList.layoutManager = LinearLayoutManager(this)
         binding.deviceList.adapter = adapter
 
-        binding.startButton.setOnClickListener {
-            preferences.introSeen = true
-            updateUi()
-        }
-        binding.grantPermissionsButton.setOnClickListener { requestBlePermissions() }
-        binding.enableBluetoothButton.setOnClickListener {
-            enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-        }
-        binding.swipeRefresh.setOnRefreshListener {
+        binding.rescanButton.setOnClickListener {
             viewModel.stopScan()
             viewModel.startScan()
-            binding.swipeRefresh.isRefreshing = false
         }
-        binding.connectMockButton.setOnClickListener {
-            binding.status.text = "正在连接模拟设备…"
-            viewModel.connectMock()
+        binding.lastDeviceButton.setOnClickListener { viewModel.connectLast() }
+        binding.cancelConnectButton.setOnClickListener {
+            viewModel.cancelConnect()
+            viewModel.startScan()
         }
 
         observeViewModel()
-        updateUi()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        updateAccess()
     }
 
     override fun onStop() {
         viewModel.stopScan()
-        scanRequested = false
         super.onStop()
     }
 
     private fun observeViewModel() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.devices.collect { devices ->
-                    adapter.submitList(devices)
-                    binding.scanStatus.text = if (devices.isEmpty()) {
-                        "正在扫描 BlueAngel 设备…"
-                    } else {
-                        "发现 ${devices.size} 台设备，点击连接"
-                    }
+                launch {
+                    combine(viewModel.devices, viewModel.scanning, viewModel.scanError) {
+                            devices, scanning, error ->
+                        adapter.submitList(devices)
+                        binding.scanProgress.isVisible = scanning
+                        binding.emptyText.isVisible = devices.isEmpty()
+                        binding.emptyText.text = when {
+                            error != null -> "扫描失败：$error"
+                            scanning -> "正在寻找眼镜…\n请确认眼镜已开机并在手机附近"
+                            else -> "没有发现眼镜\n点击“重新扫描”再试一次"
+                        }
+                    }.collect {}
                 }
-            }
-        }
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.scanning.collect { scanning ->
-                    //binding.swipeRefresh.isRefreshing = scanning
-                }
-            }
-        }
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.connectionState.collect { state ->
-                    binding.status.text = when (state) {
-                        ConnectionManager.State.DISCONNECTED -> "未连接"
-                        ConnectionManager.State.CONNECTING -> "正在连接…"
-                        ConnectionManager.State.READY -> "连接成功"
-                    }
-                    if (state == ConnectionManager.State.READY) openMain()
+                launch {
+                    combine(
+                        viewModel.connectionState,
+                        viewModel.target,
+                        viewModel.lastError,
+                    ) { state, target, error ->
+                        renderConnection(state, target, error)
+                    }.collect {}
                 }
             }
         }
     }
 
-    private fun updateUi() {
+    private fun renderConnection(
+        state: ConnectionManager.State,
+        target: ConnectionManager.Target?,
+        error: String?,
+    ) {
+        if (state == ConnectionManager.State.READY) {
+            openMain()
+            return
+        }
+        val connecting = state == ConnectionManager.State.CONNECTING
+        val label = target?.name ?: target?.address ?: "眼镜"
+
+        binding.connectingCard.isVisible = connecting
+        binding.connectingText.text = "正在连接 $label…"
+        binding.deviceList.alpha = if (connecting) 0.4f else 1f
+        binding.deviceList.suppressLayout(connecting)
+        binding.rescanButton.isEnabled = !connecting
+
+        binding.lastDeviceCard.isVisible = target != null && !connecting
+        binding.lastDeviceName.text = label
+        binding.subtitle.text = when {
+            connecting -> "首次连接时系统可能会请求配对"
+            error != null -> "连接失败：$error"
+            else -> "选择附近的 BlueAngel 眼镜"
+        }
+    }
+
+    /** Show the permission / Bluetooth card, or start scanning when both are fine. */
+    private fun updateAccess() {
         if (mainLaunched) return
-
-        val introDone = preferences.introSeen
         val hasPermissions = hasBlePermissions()
-        val bluetoothOn = isBluetoothOn()
+        val bluetoothOn = hasPermissions && isBluetoothOn()
+        val usable = hasPermissions && bluetoothOn
 
-        binding.introContainer.visibility = if (!introDone) View.VISIBLE else View.GONE
-        binding.permissionContainer.visibility =
-            if (introDone && (!hasPermissions || !bluetoothOn)) View.VISIBLE else View.GONE
-        binding.scanContainer.visibility =
-            if (introDone && hasPermissions && bluetoothOn) View.VISIBLE else View.GONE
-
-        binding.grantPermissionsButton.visibility =
-            if (!hasPermissions) View.VISIBLE else View.GONE
-        binding.enableBluetoothButton.visibility =
-            if (hasPermissions && !bluetoothOn) View.VISIBLE else View.GONE
-        binding.permissionStatus.text = when {
-            !hasPermissions && !bluetoothOn -> "需要授予蓝牙权限，并开启系统蓝牙。"
-            !hasPermissions -> "需要授予蓝牙扫描和连接权限。"
-            !bluetoothOn -> "系统蓝牙当前已关闭。"
-            else -> ""
+        binding.permissionCard.isVisible = !usable
+        binding.scanContainer.isVisible = usable
+        if (!hasPermissions) {
+            binding.permissionTitle.text = "需要蓝牙权限"
+            binding.permissionText.text = "应用通过蓝牙查找并连接眼镜，用于读取设备信息、获取数据和升级固件。"
+            binding.permissionButton.text = "授予权限"
+            binding.permissionButton.setOnClickListener {
+                permissionLauncher.launch(requiredBlePermissions())
+            }
+        } else if (!bluetoothOn) {
+            binding.permissionTitle.text = "蓝牙已关闭"
+            binding.permissionText.text = "请开启手机蓝牙后继续。"
+            binding.permissionButton.text = "开启蓝牙"
+            binding.permissionButton.setOnClickListener {
+                enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            }
         }
 
-        if (introDone && hasPermissions && bluetoothOn && !scanRequested) {
-            scanRequested = true
+        if (usable && viewModel.connectionState.value == ConnectionManager.State.DISCONNECTED) {
             viewModel.startScan()
         }
-    }
-
-    private fun requestBlePermissions() {
-        permissionLauncher.launch(requiredBlePermissions())
     }
 
     private fun hasBlePermissions(): Boolean = requiredBlePermissions().all { permission ->
@@ -163,18 +180,13 @@ class ScannerActivity : AppCompatActivity() {
 
     private fun requiredBlePermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_CONNECT,
-            )
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
-    private fun isBluetoothOn(): Boolean {
-        val manager = getSystemService(BluetoothManager::class.java)
-        return manager?.adapter?.isEnabled == true
-    }
+    private fun isBluetoothOn(): Boolean =
+        getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
 
     private fun openMain() {
         if (mainLaunched) return
@@ -184,4 +196,3 @@ class ScannerActivity : AppCompatActivity() {
         finish()
     }
 }
-

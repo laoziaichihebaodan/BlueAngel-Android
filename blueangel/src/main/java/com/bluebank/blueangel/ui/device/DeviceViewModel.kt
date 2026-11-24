@@ -3,192 +3,98 @@ package com.bluebank.blueangel.ui.device
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bluebank.blueangel.ble.ConnectionManager
-import com.bluebank.blueangel.ble.sel.SelManager
-import com.bluebank.blueangel.error.ErrorMessageMapper
+import com.bluebank.blueangel.ble.proto.BleProtoDefs
+import com.bluebank.blueangel.device.DeviceInfoRepository
 import com.bluebank.blueangel.operation.OperationCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import javax.inject.Inject
 
 @HiltViewModel
 class DeviceViewModel @Inject constructor(
     private val connectionManager: ConnectionManager,
-    private val operationCoordinator: OperationCoordinator,
+    private val repository: DeviceInfoRepository,
+    operationCoordinator: OperationCoordinator,
 ) : ViewModel() {
 
-    data class UiState(
-        val firmwareVersion: String = "-",
-        val hardwareVersion: String = "-",
-        val serialNumber: String = "-",
-        val batteryPercent: Int = -1,
-        val deviceTime: String = "-",
-        val loading: Boolean = false,
-        val syncingTime: Boolean = false,
-        val error: String? = null,
-    )
-
-    private val _uiState = MutableStateFlow(UiState())
-    val uiState: StateFlow<UiState> = _uiState
-
     val connectionState = connectionManager.state
+    val target = connectionManager.target
+    val lastError = connectionManager.lastError
+    val info = repository.info
     val activeOperation = operationCoordinator.activeOperation
 
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+    private val _syncingTime = MutableStateFlow(false)
+    val syncingTime: StateFlow<Boolean> = _syncingTime
 
-    private var refreshJob: Job? = null
+    /** One-shot messages for a Snackbar. */
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages = _messages.receiveAsFlow()
+
     fun refresh() {
-        // 防止 init/onResume 或快速重复点击导致重复刷新。
-        if (refreshJob?.isActive == true) return
-
-        if (operationCoordinator.isBusy()) {
-            _uiState.update {
-                it.copy(error = "设备正忙，请稍后再试")
-            }
-            return
-        }
-
-        val protocol = connectionManager.protocol
-        if (protocol == null) {
-            _uiState.update {
-                it.copy(
-                    loading = false,
-                    error = "设备未连接",
-                )
-            }
-            return
-        }
-
-        refreshJob = viewModelScope.launch {
-            val sel = SelManager(protocol)
-            val errors = mutableListOf<String>()
-
-            _uiState.update {
-                it.copy(
-                    loading = true,
-                    error = null,
-                )
-            }
-
-            try {
-                readValue(
-                    name = "固件版本",
-                    errors = errors,
-                    block = { sel.getFirmwareVersion() },
-                ) { value ->
-                    _uiState.update { it.copy(firmwareVersion = value) }
-                }
-
-                readValue(
-                    name = "硬件版本",
-                    errors = errors,
-                    block = { sel.getHardwareVersion() },
-                ) { value ->
-                    _uiState.update { it.copy(hardwareVersion = value) }
-                }
-
-                readValue(
-                    name = "序列号",
-                    errors = errors,
-                    block = { sel.getSerialNumber() },
-                ) { value ->
-                    _uiState.update { it.copy(serialNumber = value) }
-                }
-
-                readValue(
-                    name = "电量",
-                    errors = errors,
-                    block = { sel.getBatteryLevel() },
-                ) { value ->
-                    _uiState.update { it.copy(batteryPercent = value) }
-                }
-
-                readValue(
-                    name = "设备时间",
-                    errors = errors,
-                    block = { sel.getDeviceTime() },
-                ) { timestamp ->
-                    val formattedTime = dateFormat.format(Date(timestamp * 1000L))
-                    _uiState.update { it.copy(deviceTime = formattedTime) }
-                }
-
-                _uiState.update {
-                    it.copy(
-                        error = errors
-                            .takeIf { list -> list.isNotEmpty() }
-                            ?.joinToString(separator = "；"),
-                    )
-                }
-            } finally {
-                _uiState.update { it.copy(loading = false) }
-            }
-        }
+        viewModelScope.launch { repository.refresh() }
     }
 
     fun syncTime() {
-        if (_uiState.value.syncingTime) return
-
-        val protocol = connectionManager.protocol
-        if (protocol == null) {
-            _uiState.update { it.copy(error = "设备未连接") }
-            return
-        }
-
+        if (_syncingTime.value) return
+        _syncingTime.value = true
         viewModelScope.launch {
-            val sel = SelManager(protocol)
-            _uiState.update { it.copy(syncingTime = true, error = null) }
-
             try {
-                sel.syncTime()
-                // 同步成功后重新读取设备时间
-                val timestamp = sel.getDeviceTime()
-                val formattedTime = dateFormat.format(Date(timestamp * 1000L))
-                _uiState.update {
-                    it.copy(
-                        deviceTime = formattedTime,
-                        error = "时间同步成功"
-                    )
-                }
-                Timber.i("Time synced successfully: %s", formattedTime)
-            } catch (error: Throwable) {
-                Timber.w(error, "Time sync failed")
-                _uiState.update {
-                    it.copy(error = "时间同步失败：")
-                }
+                repository.syncTime()
+                _messages.send("时间已同步")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Timber.w(t, "time sync failed")
+                _messages.send("时间同步失败：${t.message ?: "未知错误"}")
             } finally {
-                _uiState.update { it.copy(syncingTime = false) }
+                _syncingTime.value = false
             }
         }
     }
 
-    /**
-     * 单项读取。
-     *
-     * 成功：立即更新对应字段。
-     * 失败：保留旧值，只把错误追加到 errors，不中断后面的读取。
-     */
-    private suspend fun <T> readValue(
-        name: String,
-        errors: MutableList<String>,
-        block: suspend () -> T,
-        onSuccess: (T) -> Unit,
+    fun reboot() = runAction("重启", "设备正在重启，稍后会自动重连") {
+        repository.reset(factory = false)
+    }
+
+    fun factoryReset() = runAction("恢复出厂设置", "已恢复出厂设置，设备正在重启") {
+        repository.reset(factory = true)
+    }
+
+    fun writeSerialNumber(serial: String) = runAction("写入序列号", "序列号已写入") {
+        repository.writeSerialNumber(serial)
+    }
+
+    fun setMode(mode: Int) = runAction(
+        "切换模式",
+        if (mode == BleProtoDefs.MODE_SHIPPING) "已进入运输模式，设备即将关机" else "工作模式已切换",
     ) {
-        try {
-            onSuccess(block())
-        } catch (error: Throwable) {
-            Timber.w(error, "read %s failed", name)
-            errors.add("name：{ErrorMessageMapper.from(error)}")
+        repository.setMode(mode)
+    }
+
+    /** Run one device command and report its outcome as a message. */
+    private fun runAction(name: String, success: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+                _messages.send(success)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Timber.w(t, "%s failed", name)
+                _messages.send("${name}失败：${t.message ?: "未知错误"}")
+            }
         }
     }
 
-    fun simulateUvRecord() = connectionManager.simulateUvRecord()
-    fun simulateWearEvent() = connectionManager.simulateWearEvent()
+    fun reconnect() {
+        if (!connectionManager.reconnect()) _messages.trySend("没有可重连的设备")
+    }
+
     fun disconnect() = connectionManager.disconnect()
 }

@@ -5,11 +5,16 @@ import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** App-wide device operation lock: OTA, sync, calibration and writes are mutually exclusive. */
+/** App-wide lock for long device operations: FCB dump, storage erase and OTA are mutually exclusive. */
 @Singleton
 class OperationCoordinator @Inject constructor() {
 
-    enum class Operation { NONE, SYNC, CALIBRATION, OTA, SETTINGS }
+    enum class Operation(val label: String) {
+        NONE(""),
+        DUMP("正在获取数据"),
+        CLEAR("正在清空眼镜存储"),
+        OTA("正在升级固件"),
+    }
 
     private val _activeOperation = MutableStateFlow(Operation.NONE)
     val activeOperation: StateFlow<Operation> = _activeOperation
@@ -23,7 +28,6 @@ class OperationCoordinator @Inject constructor() {
 
     @Synchronized
     fun finish(operation: Operation) {
-        if (_activeOperation.value == Operation.NONE && operation != Operation.NONE) return
         if (_activeOperation.value == operation) _activeOperation.value = Operation.NONE
     }
 

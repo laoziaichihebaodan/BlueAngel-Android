@@ -1,9 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.BlueAngel" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">#1565C0</item>
-        <item name="colorPrimaryVariant">#003c8f</item>
-        <item name="colorSecondary">#00897B</item>
+        <item name="colorPrimary">@color/ba_primary</item>
+        <item name="colorOnPrimary">@color/ba_on_primary</item>
+        <item name="colorPrimaryContainer">@color/ba_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/ba_on_primary_container</item>
+        <item name="colorSecondary">@color/ba_secondary</item>
+        <item name="colorSecondaryContainer">@color/ba_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/ba_on_secondary_container</item>
+        <item name="android:colorBackground">@color/ba_background</item>
+        <item name="colorSurface">@color/ba_background</item>
+        <item name="colorOnSurface">@color/ba_on_surface</item>
+        <item name="colorSurfaceVariant">@color/ba_surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/ba_on_surface_variant</item>
+        <item name="colorSurfaceContainerLowest">@color/ba_card</item>
+        <item name="colorSurfaceContainerLow">@color/ba_card</item>
+        <item name="colorSurfaceContainer">@color/ba_card</item>
+        <item name="colorSurfaceContainerHigh">@color/ba_card</item>
+        <item name="colorSurfaceContainerHighest">@color/ba_surface_variant</item>
+        <item name="colorOutline">@color/ba_outline</item>
+        <item name="colorOutlineVariant">@color/ba_outline_variant</item>
+        <item name="colorError">@color/ba_error</item>
+        <item name="colorErrorContainer">@color/ba_error_container</item>
+        <item name="colorOnErrorContainer">@color/ba_on_error_container</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">@bool/ba_light_system_bars</item>
+    </style>
+
+    <!-- Flat card that sits on the tinted page background. -->
+    <style name="Widget.BlueAngel.Card" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">@color/ba_card</item>
+        <item name="shapeAppearance">@style/ShapeAppearance.BlueAngel.Card</item>
+        <item name="cardElevation">0dp</item>
+    </style>
+
+    <style name="ShapeAppearance.BlueAngel.Card" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">20dp</item>
+    </style>
+
+    <style name="TextAppearance.BlueAngel.Section" parent="TextAppearance.Material3.TitleSmall">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <style name="TextAppearance.BlueAngel.Label" parent="TextAppearance.Material3.BodyMedium">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+    </style>
+
+    <style name="TextAppearance.BlueAngel.Value" parent="TextAppearance.Material3.BodyLarge">
+        <item name="android:textColor">?attr/colorOnSurface</item>
+    </style>
+
+    <style name="TextAppearance.BlueAngel.Number" parent="TextAppearance.Material3.DisplaySmall">
+        <item name="android:textColor">?attr/colorOnSurface</item>
+        <item name="android:fontFeatureSettings">tnum</item>
     </style>
 </resources>

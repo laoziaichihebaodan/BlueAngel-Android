@@ -1,15 +1,12 @@
 package com.bluebank.blueangel.ui.scanner
 
 import android.annotation.SuppressLint
-import android.bluetooth.BluetoothDevice
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bluebank.blueangel.ble.ConnectionManager
 import com.bluebank.blueangel.ble.DiscoveredDevice
 import com.bluebank.blueangel.ble.GlassesScanner
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,10 +17,9 @@ import javax.inject.Inject
 @HiltViewModel
 class ScannerViewModel @Inject constructor(
     private val connectionManager: ConnectionManager,
-    @ApplicationContext context: Context,
 ) : ViewModel() {
 
-    private val scanner = GlassesScanner(context)
+    private val scanner = GlassesScanner()
 
     private val _devices = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
     val devices: StateFlow<List<DiscoveredDevice>> = _devices
@@ -35,6 +31,8 @@ class ScannerViewModel @Inject constructor(
     val scanError: StateFlow<String?> = _scanError
 
     val connectionState = connectionManager.state
+    val target = connectionManager.target
+    val lastError = connectionManager.lastError
 
     private var scanJob: Job? = null
 
@@ -47,10 +45,9 @@ class ScannerViewModel @Inject constructor(
         scanJob = viewModelScope.launch {
             try {
                 scanner.scan().collect { found ->
-                    val list = _devices.value.toMutableList()
-                    val index = list.indexOfFirst { it.device.address == found.device.address }
-                    if (index < 0) list.add(found)
-                    _devices.value = list.sortedByDescending { it.device.address }
+                    // Keep one entry per device, strongest signal first.
+                    _devices.value = (_devices.value.filter { it.device.address != found.device.address } + found)
+                        .sortedByDescending { it.rssi / RSSI_BUCKET }
                 }
             } catch (t: Throwable) {
                 Timber.e(t, "scan failed")
@@ -68,15 +65,24 @@ class ScannerViewModel @Inject constructor(
         _scanning.value = false
     }
 
-    fun connect(device: BluetoothDevice) {
-        connectionManager.connect(device)
+    fun connect(found: DiscoveredDevice) {
+        stopScan()
+        connectionManager.connect(found.device, found.name)
     }
 
-    fun connectMock() {
-        connectionManager.connect(device = null, useMock = true)
+    fun connectLast() {
+        stopScan()
+        if (!connectionManager.reconnect()) startScan()
     }
+
+    fun cancelConnect() = connectionManager.disconnect()
 
     override fun onCleared() {
         stopScan()
+    }
+
+    private companion object {
+        /** Coarse ordering so rows do not jump on every small RSSI change. */
+        const val RSSI_BUCKET = 10
     }
 }

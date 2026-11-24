@@ -4,11 +4,10 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [SensorRecordEntity::class, LogEntryEntity::class],
-    version = 2,
+    entities = [FcbRecordEntity::class],
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
-    abstract fun sensorRecordDao(): SensorRecordDao
-    abstract fun logEntryDao(): LogEntryDao
+    abstract fun fcbRecordDao(): FcbRecordDao
 }

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ba_primary">#B1C5FF</color>
+    <color name="ba_on_primary">#002C74</color>
+    <color name="ba_primary_container">#1B3F8F</color>
+    <color name="ba_on_primary_container">#DCE6FF</color>
+    <color name="ba_secondary">#BEC6DC</color>
+    <color name="ba_secondary_container">#2A3242</color>
+    <color name="ba_on_secondary_container">#DAE2F9</color>
+    <color name="ba_background">#0F1217</color>
+    <color name="ba_card">#1A1E26</color>
+    <color name="ba_on_surface">#E3E5EC</color>
+    <color name="ba_on_surface_variant">#A9B0C0</color>
+    <color name="ba_surface_variant">#2B303A</color>
+    <color name="ba_outline">#8E95A5</color>
+    <color name="ba_outline_variant">#2E333D</color>
+    <color name="ba_error">#FFB4AB</color>
+    <color name="ba_error_container">#93000A</color>
+    <color name="ba_on_error_container">#FFDAD6</color>
+
+    <color name="ba_status_ok">#7FD997</color>
+    <color name="ba_status_ok_container">#173D23</color>
+    <color name="ba_status_warn">#FFB95C</color>
+    <color name="ba_status_warn_container">#4A2E00</color>
+    <color name="ba_status_off">#A9B0C0</color>
+    <color name="ba_status_off_container">#2B303A</color>
+</resources>

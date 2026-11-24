@@ -1,70 +1,281 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.swiperefreshlayout.widget.SwipeRefreshLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/swipe_refresh"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <LinearLayout
+    <androidx.core.widget.NestedScrollView
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="16dp">
-
-        <TextView
-            android:id="@+id/connection_state"
-            style="@style/TextAppearance.Material3.TitleMedium"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="连接状态" />
-
-        <TextView android:id="@+id/fw_version" style="@style/TextAppearance.Material3.BodyLarge"
-            android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="16dp" android:text="固件: -" />
-        <TextView android:id="@+id/hw_version" style="@style/TextAppearance.Material3.BodyLarge"
-            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="硬件: -" />
-        <TextView android:id="@+id/serial" style="@style/TextAppearance.Material3.BodyLarge"
-            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="序列号: -" />
-        <TextView android:id="@+id/battery" style="@style/TextAppearance.Material3.BodyLarge"
-            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="电量: -" />
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:paddingBottom="24dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
-            <TextView android:id="@+id/device_time" style="@style/TextAppearance.Material3.BodyLarge"
-                android:layout_width="0dp"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp">
+
+            <!-- Hero: which glasses, and are they connected. -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.BlueAngel.Card"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="设备时间: -" />
-            <Button android:id="@+id/sync_time_button"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
+                app:cardBackgroundColor="?attr/colorPrimaryContainer">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="20dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:background="@drawable/bg_circle"
+                            android:backgroundTint="?attr/colorPrimary"
+                            android:importantForAccessibility="no"
+                            android:padding="12dp"
+                            android:src="@drawable/ic_glasses"
+                            app:tint="?attr/colorOnPrimary" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="16dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/device_name"
+                                style="@style/TextAppearance.Material3.TitleLarge"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:textColor="?attr/colorOnPrimaryContainer"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/device_address"
+                                style="@style/TextAppearance.Material3.BodyMedium"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:alpha="0.75"
+                                android:textColor="?attr/colorOnPrimaryContainer" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/hero_status"
+                        style="@style/TextAppearance.Material3.BodyMedium"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:textColor="?attr/colorOnPrimaryContainer" />
+
+                    <LinearLayout
+                        android:id="@+id/disconnected_actions"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/reconnect_button"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="重新连接" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/change_device_button"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="12dp"
+                            android:layout_weight="1"
+                            android:text="更换设备" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- Everything below needs a live link. -->
+            <LinearLayout
+                android:id="@+id/connected_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="同步时间" />
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/TextAppearance.BlueAngel.Section"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginTop="24dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="设备时间" />
+
+                <com.google.android.material.card.MaterialCardView
+                    style="@style/Widget.BlueAngel.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="20dp">
+
+                        <TextView
+                            android:id="@+id/device_time"
+                            style="@style/TextAppearance.Material3.HeadlineSmall"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:fontFeatureSettings="tnum"
+                            android:text="—"
+                            android:textColor="?attr/colorOnSurface" />
+
+                        <TextView
+                            android:id="@+id/time_status"
+                            style="@style/TextAppearance.Material3.LabelLarge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="28dp"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_pill"
+                            android:drawablePadding="8dp"
+                            android:gravity="center_vertical"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="12dp"
+                            app:drawableStartCompat="@drawable/ic_dot" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/sync_time_button"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:text="同步为手机时间"
+                            app:icon="@drawable/ic_time" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <TextView
+                    style="@style/TextAppearance.BlueAngel.Section"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginTop="24dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="设备信息" />
+
+                <com.google.android.material.card.MaterialCardView
+                    style="@style/Widget.BlueAngel.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:divider="@drawable/divider_inset"
+                        android:orientation="vertical"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp"
+                        android:showDividers="middle">
+
+                        <include
+                            android:id="@+id/row_firmware"
+                            layout="@layout/view_info_row" />
+
+                        <include
+                            android:id="@+id/row_hardware"
+                            layout="@layout/view_info_row" />
+
+                        <include
+                            android:id="@+id/row_serial"
+                            layout="@layout/view_info_row" />
+
+                        <include
+                            android:id="@+id/row_protocol"
+                            layout="@layout/view_info_row" />
+
+                        <include
+                            android:id="@+id/row_mode"
+                            layout="@layout/view_info_row" />
+
+                        <include
+                            android:id="@+id/row_mtu"
+                            layout="@layout/view_info_row" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <TextView
+                    android:id="@+id/info_error"
+                    style="@style/TextAppearance.Material3.BodyMedium"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginTop="8dp"
+                    android:textColor="?attr/colorError"
+                    android:visibility="gone" />
+
+                <TextView
+                    style="@style/TextAppearance.BlueAngel.Section"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginTop="24dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="设备管理" />
+
+                <com.google.android.material.card.MaterialCardView
+                    style="@style/Widget.BlueAngel.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:divider="@drawable/divider_inset"
+                        android:orientation="vertical"
+                        android:showDividers="middle">
+
+                        <include
+                            android:id="@+id/action_serial"
+                            layout="@layout/view_action_row" />
+
+                        <include
+                            android:id="@+id/action_mode"
+                            layout="@layout/view_action_row" />
+
+                        <include
+                            android:id="@+id/action_reboot"
+                            layout="@layout/view_action_row" />
+
+                        <include
+                            android:id="@+id/action_factory_reset"
+                            layout="@layout/view_action_row" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/disconnect_button"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="24dp"
+                    android:text="断开连接" />
+            </LinearLayout>
         </LinearLayout>
-
-        <Button android:id="@+id/sync_button" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:layout_marginTop="20dp" android:text="数据同步" />
-        <Button android:id="@+id/sensor_settings_button" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:text="传感器采样率" />
-        <Button android:id="@+id/calibration_button" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:text="传感器校准" />
-        <Button android:id="@+id/ota_button" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:text="固件升级" />
-        <Button android:id="@+id/log_button" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:text="日志历史" />
-
-        <Button android:id="@+id/simulate_uv_button"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="20dp" android:text="模拟UV数据推送" />
-        <Button android:id="@+id/simulate_error_button"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="模拟佩戴事件推送" />
-        <Button android:id="@+id/disconnect_button"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="断开连接" />
-    </LinearLayout>
-</ScrollView>
+    </androidx.core.widget.NestedScrollView>
+</androidx.swiperefreshlayout.widget.SwipeRefreshLayout>

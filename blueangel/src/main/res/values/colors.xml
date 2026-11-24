@@ -1,3 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Placeholder launcher icon; replace with real assets. -->
+    <color name="ba_primary">#1F5FE0</color>
+    <color name="ba_on_primary">#FFFFFF</color>
+    <color name="ba_primary_container">#DCE6FF</color>
+    <color name="ba_on_primary_container">#001A49</color>
+    <color name="ba_secondary">#565E71</color>
+    <color name="ba_secondary_container">#E3E8F6</color>
+    <color name="ba_on_secondary_container">#131C2B</color>
+    <color name="ba_background">#F3F5FA</color>
+    <color name="ba_card">#FFFFFF</color>
+    <color name="ba_on_surface">#171B22</color>
+    <color name="ba_on_surface_variant">#5B6272</color>
+    <color name="ba_surface_variant">#E4E8F1</color>
+    <color name="ba_outline">#8B91A1</color>
+    <color name="ba_outline_variant">#E2E6EE</color>
+    <color name="ba_error">#BA1A1A</color>
+    <color name="ba_error_container">#FFDAD6</color>
+    <color name="ba_on_error_container">#410002</color>
+
+    <color name="ba_status_ok">#1E8E3E</color>
+    <color name="ba_status_ok_container">#DDF4E3</color>
+    <color name="ba_status_warn">#C26401</color>
+    <color name="ba_status_warn_container">#FFE9CC</color>
+    <color name="ba_status_off">#6B7280</color>
+    <color name="ba_status_off_container">#E5E7EB</color>
+
+    <color name="ba_launcher_background">#1F5FE0</color>
 </resources>

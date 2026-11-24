@@ -3,25 +3,20 @@ package com.bluebank.blueangel.ui.ota
 import android.bluetooth.BluetoothGatt
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bluebank.blueangel.ble.ConnectionManager
-import com.bluebank.blueangel.data.db.LogEntryDao
-import com.bluebank.blueangel.data.db.LogEntryEntity
-import com.bluebank.blueangel.error.ErrorMessageMapper
+import com.bluebank.blueangel.device.DeviceInfoRepository
 import com.bluebank.blueangel.operation.OperationCoordinator
+import com.bluebank.blueangel.operation.OperationCoordinator.Operation
 import com.bluebank.blueangel.ota.FirmwarePackage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import no.nordicsemi.android.mcumgr.ble.McuMgrBleTransport
 import no.nordicsemi.android.mcumgr.dfu.FirmwareUpgradeCallback
 import no.nordicsemi.android.mcumgr.dfu.FirmwareUpgradeController
@@ -30,107 +25,103 @@ import no.nordicsemi.android.mcumgr.exception.McuMgrException
 import timber.log.Timber
 import javax.inject.Inject
 
-/** OTA through SMP/mcumgr on the same BLE device. Mock mode simulates progress. */
+/**
+ * OTA through SMP/mcumgr. The glasses accept a single BLE link, so the FE50
+ * protocol connection is released before the SMP transport connects and
+ * restored when the upgrade ends, whatever the outcome.
+ */
 @HiltViewModel
 class OtaViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val connectionManager: ConnectionManager,
     private val operationCoordinator: OperationCoordinator,
-    private val logDao: LogEntryDao,
+    deviceInfoRepository: DeviceInfoRepository,
 ) : ViewModel() {
 
     sealed interface OtaState {
         data object Idle : OtaState
-        data class Uploading(val progress: Int) : OtaState
+        data object Preparing : OtaState
+        data class Uploading(val progress: Int, val bytesPerSecond: Long) : OtaState
         data class Paused(val progress: Int) : OtaState
         data object Testing : OtaState
-        data object Confirming : OtaState
         data object Resetting : OtaState
+        data object Confirming : OtaState
         data object Success : OtaState
+        data object Cancelled : OtaState
         data class Failed(val error: String) : OtaState
+
+        val isRunning: Boolean
+            get() = this is Preparing || this is Uploading || this is Paused ||
+                this is Testing || this is Resetting || this is Confirming
     }
+
+    data class SelectedFile(val uri: Uri, val name: String, val size: Long?)
 
     private val _state = MutableStateFlow<OtaState>(OtaState.Idle)
     val state: StateFlow<OtaState> = _state
 
-    private val _selectedFile = MutableStateFlow<String?>(null)
-    val selectedFile: StateFlow<String?> = _selectedFile
+    private val _selectedFile = MutableStateFlow<SelectedFile?>(null)
+    val selectedFile: StateFlow<SelectedFile?> = _selectedFile
+
+    val connectionState = connectionManager.state
+    val deviceInfo = deviceInfoRepository.info
 
     private var upgradeManager: FirmwareUpgradeManager? = null
-    private var firmwareUri: Uri? = null
     private var currentProgress = 0
-    private var mockJob: Job? = null
-    private var mockPaused = false
+    private var uploadStartedAt = 0L
 
-    fun selectFirmware(uri: Uri, displayName: String) {
-        firmwareUri = uri
-        _selectedFile.value = displayName
+    fun selectFirmware(uri: Uri) {
+        if (_state.value.isRunning) return
+        var name = uri.lastPathSegment ?: "firmware"
+        var size: Long? = null
+        try {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIndex >= 0) cursor.getString(nameIndex)?.let { name = it }
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex)
+                }
+            }
+        } catch (e: Exception) {
+            // Name and size are cosmetic; the upgrade reads the file itself.
+            Timber.w(e, "could not query firmware file metadata")
+        }
+        _selectedFile.value = SelectedFile(uri, name, size)
         _state.value = OtaState.Idle
     }
 
     fun startOta() {
-        val uri = firmwareUri
-        if (uri == null) {
+        if (_state.value.isRunning) return
+        val file = _selectedFile.value
+        if (file == null) {
             _state.value = OtaState.Failed("请先选择固件包")
             return
         }
-        val device = connectionManager.connectedDevice
-        if (device == null) {
-            startMockOta()
+        if (connectionManager.state.value != ConnectionManager.State.READY) {
+            _state.value = OtaState.Failed("设备未连接")
             return
         }
-        startRealOta(device, uri)
-    }
-
-    private fun startMockOta() {
-        if (!operationCoordinator.tryStart(OperationCoordinator.Operation.OTA)) {
-            _state.value = OtaState.Failed("当前有设备操作正在进行")
-            return
-        }
-        mockPaused = false
-        mockJob = viewModelScope.launch {
-            try {
-                log("开始模拟 OTA")
-                currentProgress = 0
-                while (currentProgress < 100 && isActive) {
-                    while (mockPaused && isActive) delay(200)
-                    if (!isActive) break
-                    currentProgress = (currentProgress + 5).coerceAtMost(100)
-                    _state.value = OtaState.Uploading(currentProgress)
-                    delay(120)
-                }
-                if (isActive && currentProgress >= 100) {
-                    _state.value = OtaState.Success
-                    log("模拟 OTA 完成")
-                }
-            } finally {
-                operationCoordinator.finish(OperationCoordinator.Operation.OTA)
-                mockJob = null
-            }
-        }
-    }
-
-    private fun startRealOta(device: android.bluetooth.BluetoothDevice, uri: Uri) {
-        if (!operationCoordinator.tryStart(OperationCoordinator.Operation.OTA)) {
-            _state.value = OtaState.Failed("当前有设备操作正在进行")
+        if (!operationCoordinator.tryStart(Operation.OTA)) {
+            _state.value = OtaState.Failed(
+                "设备正忙：${operationCoordinator.activeOperation.value.label}"
+            )
             return
         }
 
+        _state.value = OtaState.Preparing
+        currentProgress = 0
         viewModelScope.launch(Dispatchers.IO) {
+            var linkReleased = false
             try {
-                _state.value = OtaState.Uploading(0)
-                log("开始 OTA，暂停 SEL 业务连接")
-
-                // The glasses support one BLE link. Release the SEL link before
-                // the SMP transport takes over for firmware upload.
-                connectionManager.disconnect()
-                withTimeoutOrNull(5_000) {
-                    connectionManager.state.first { it == ConnectionManager.State.DISCONNECTED }
-                }
-
-                val data = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                // Parse first: a bad package must not cost us the connection.
+                val data = context.contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
                     ?: throw IllegalArgumentException("无法读取固件文件")
                 val images = FirmwarePackage.parse(data)
+
+                val device = connectionManager.releaseForOta()
+                    ?: throw IllegalStateException("设备未连接")
+                linkReleased = true
 
                 val transport = McuMgrBleTransport(context, device)
                 val manager = FirmwareUpgradeManager(transport, otaCallback)
@@ -147,111 +138,103 @@ class OtaViewModel @Inject constructor(
                 manager.start(images, settings)
             } catch (error: Throwable) {
                 Timber.e(error, "OTA start failed")
-                _state.value = OtaState.Failed(ErrorMessageMapper.from(error))
-                log("OTA 启动失败：${error.message}", LogEntryEntity.Level.ERROR)
-                finishRealOta(reconnect = true)
+                _state.value = OtaState.Failed(describe(error))
+                finish(reconnect = linkReleased)
             }
         }
     }
 
     fun pauseResume() {
-        if (mockJob != null) {
-            mockPaused = !mockPaused
-            _state.value = if (mockPaused) OtaState.Paused(currentProgress)
-            else OtaState.Uploading(currentProgress)
-            return
-        }
         val manager = upgradeManager ?: return
-        if (_state.value is OtaState.Paused) {
-            manager.resume()
-            _state.value = OtaState.Uploading(currentProgress)
-        } else {
-            manager.pause()
-            _state.value = OtaState.Paused(currentProgress)
+        when (_state.value) {
+            is OtaState.Paused -> {
+                manager.resume()
+                uploadStartedAt = 0L
+                _state.value = OtaState.Uploading(currentProgress, 0)
+            }
+            is OtaState.Uploading -> {
+                manager.pause()
+                _state.value = OtaState.Paused(currentProgress)
+            }
+            else -> Unit
         }
     }
 
+    /** Only the upload can be cancelled; later phases must run to completion. */
     fun cancel() {
-        mockJob?.cancel()
-        mockJob = null
-        upgradeManager?.cancel()
-        if (_state.value is OtaState.Uploading || _state.value is OtaState.Paused) {
-            _state.value = OtaState.Idle
-        }
-        operationCoordinator.finish(OperationCoordinator.Operation.OTA)
+        val state = _state.value
+        if (state is OtaState.Uploading || state is OtaState.Paused) upgradeManager?.cancel()
     }
 
     private val otaCallback = object : FirmwareUpgradeCallback<FirmwareUpgradeManager.State> {
+        private var uploadStartBytes = 0
+
         override fun onUpgradeStarted(controller: FirmwareUpgradeController) {
-            _state.value = OtaState.Uploading(currentProgress)
+            _state.value = OtaState.Uploading(0, 0)
         }
 
         override fun onStateChanged(
             prevState: FirmwareUpgradeManager.State,
             newState: FirmwareUpgradeManager.State,
         ) {
-            _state.value = when (newState) {
-                FirmwareUpgradeManager.State.UPLOAD -> OtaState.Uploading(currentProgress)
-                FirmwareUpgradeManager.State.TEST -> OtaState.Testing
-                FirmwareUpgradeManager.State.CONFIRM -> OtaState.Confirming
-                FirmwareUpgradeManager.State.RESET -> OtaState.Resetting
-                else -> _state.value
+            when (newState) {
+                FirmwareUpgradeManager.State.UPLOAD -> {
+                    uploadStartedAt = 0L
+                    _state.value = OtaState.Uploading(currentProgress, 0)
+                }
+                FirmwareUpgradeManager.State.TEST -> _state.value = OtaState.Testing
+                FirmwareUpgradeManager.State.RESET -> _state.value = OtaState.Resetting
+                FirmwareUpgradeManager.State.CONFIRM -> _state.value = OtaState.Confirming
+                else -> Unit
+            }
+        }
+
+        override fun onUploadProgressChanged(bytesSent: Int, imageSize: Int, timestamp: Long) {
+            if (uploadStartedAt == 0L) {
+                uploadStartedAt = timestamp
+                uploadStartBytes = bytesSent
+            }
+            val elapsed = timestamp - uploadStartedAt
+            val speed = if (elapsed > 500) (bytesSent - uploadStartBytes) * 1000L / elapsed else 0L
+            currentProgress = if (imageSize > 0) (bytesSent * 100L / imageSize).toInt() else 0
+            if (_state.value !is OtaState.Paused) {
+                _state.value = OtaState.Uploading(currentProgress, speed)
             }
         }
 
         override fun onUpgradeCompleted() {
             _state.value = OtaState.Success
-            log("OTA 完成")
-            finishRealOta(reconnect = true)
+            finish(reconnect = true)
         }
 
         override fun onUpgradeFailed(state: FirmwareUpgradeManager.State, error: McuMgrException) {
-            _state.value = OtaState.Failed(ErrorMessageMapper.from(error))
-            log("OTA 失败：${error.message}", LogEntryEntity.Level.ERROR)
-            finishRealOta(reconnect = true)
+            Timber.e(error, "OTA failed in %s", state)
+            _state.value = OtaState.Failed(describe(error))
+            finish(reconnect = true)
         }
 
         override fun onUpgradeCanceled(state: FirmwareUpgradeManager.State) {
-            _state.value = OtaState.Idle
-            log("OTA 已取消", LogEntryEntity.Level.WARNING)
-            finishRealOta(reconnect = true)
-        }
-
-        override fun onUploadProgressChanged(bytesSent: Int, imageSize: Int, timestamp: Long) {
-            currentProgress = if (imageSize > 0) (bytesSent * 100 / imageSize) else 0
-            _state.value = OtaState.Uploading(currentProgress)
+            _state.value = OtaState.Cancelled
+            finish(reconnect = true)
         }
     }
 
-    private fun finishRealOta(reconnect: Boolean) {
-        operationCoordinator.finish(OperationCoordinator.Operation.OTA)
+    private fun finish(reconnect: Boolean) {
         upgradeManager = null
-        if (reconnect && !connectionManager.reconnectLast()) Timber.w("No bonded device to reconnect")
+        operationCoordinator.finish(Operation.OTA)
+        if (reconnect && !connectionManager.reconnect()) Timber.w("No device to reconnect")
     }
 
-    private fun log(
-        message: String,
-        level: LogEntryEntity.Level = LogEntryEntity.Level.INFO,
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            logDao.insert(
-                LogEntryEntity(
-                    timestamp = System.currentTimeMillis(),
-                    category = LogEntryEntity.Category.OTA,
-                    level = level,
-                    message = message,
-                )
-            )
-        }
+    private fun describe(error: Throwable): String = when (error) {
+        is McuMgrException -> error.message ?: "设备管理协议错误"
+        is SecurityException -> "缺少蓝牙权限"
+        else -> error.message ?: error.javaClass.simpleName
     }
 
     override fun onCleared() {
-        mockJob?.cancel()
-        upgradeManager?.cancel()
-        operationCoordinator.finish(OperationCoordinator.Operation.OTA)
+        if (_state.value.isRunning) {
+            upgradeManager?.cancel()
+            operationCoordinator.finish(Operation.OTA)
+        }
     }
 }
-
-
-
-

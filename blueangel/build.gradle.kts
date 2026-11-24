@@ -4,8 +4,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
  * BlueAngel glasses companion app.
  *
  * Depends on the mcumgr-ble library for SMP-based OTA (DFU) and implements
- * the proprietary SEL/LUX protocol for business features (data sync,
- * calibration, settings, notifications).
+ * the BlueAngel BLE Protocol (FE50 service) for device information and
+ * FCB record collection.
  */
 
 plugins {
@@ -21,8 +21,8 @@ android {
 
     defaultConfig {
         applicationId = "com.bluebank.blueangel"
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     compileOptions {
@@ -55,8 +55,6 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.androidx.recyclerview)
-    implementation(libs.androidx.preference)
-    implementation(libs.androidx.core.splashscreen)
     implementation(libs.material)
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
 
@@ -68,13 +66,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation(libs.androidx.lifecycle.livedata.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-
-    // Hilt (provided by nordic.feature.hilt plugin: hilt-android + compiler)
-    implementation(libs.hilt.ext.work)
-    ksp(libs.hilt.ext.compiler)
-
-    // WorkManager
-    implementation(libs.androidx.work.ktx)
 
     // Room
     implementation(libs.room.runtime)
