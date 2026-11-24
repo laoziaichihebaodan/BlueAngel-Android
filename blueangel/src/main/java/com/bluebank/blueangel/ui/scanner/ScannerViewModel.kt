@@ -7,7 +7,11 @@ import com.bluebank.blueangel.ble.ConnectionManager
 import com.bluebank.blueangel.ble.DiscoveredDevice
 import com.bluebank.blueangel.ble.GlassesScanner
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -44,23 +48,42 @@ class ScannerViewModel @Inject constructor(
         _scanning.value = true
         scanJob = viewModelScope.launch {
             try {
-                scanner.scan().collect { found ->
-                    // Preserve discovery order; RSSI fluctuates and must not move rows.
-                    val devices = _devices.value.toMutableList()
-                    val index = devices.indexOfFirst { it.device.address == found.device.address }
-                    if (index >= 0) {
-                        devices[index] = found
-                    } else {
-                        devices += found
+                coroutineScope {
+                    val latest = linkedMapOf<String, DiscoveredDevice>()
+                    val samples = mutableMapOf<String, ArrayDeque<Int>>()
+                    launch {
+                        while (isActive) {
+                            delay(1_000)
+                            val updated = latest.mapValues { (address, device) ->
+                                val readings = samples.getValue(address)
+                                device.copy(rssi = kotlin.math.round(readings.average()).toInt())
+                            }
+                            // Start with the current order so a stable band sort preserves
+                            // relative positions when devices remain in the same band.
+                            val previous = _devices.value.mapNotNull { updated[it.device.address] }
+                            val previousAddresses = previous.mapTo(mutableSetOf()) { it.device.address }
+                            val ordered = previous + updated.filterKeys { it !in previousAddresses }.values
+                            _devices.value = sortBySignalBand(ordered) { it.rssi }
+                        }
                     }
-                    _devices.value = devices
+                    scanner.scan().collect { found ->
+                        val address = found.device.address
+                        latest[address] = found
+                        val readings = samples.getOrPut(address) { ArrayDeque() }
+                        if (readings.size == 5) readings.removeFirst()
+                        readings.addLast(found.rssi)
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 Timber.e(t, "scan failed")
                 _scanError.value = t.message ?: "扫描失败"
             } finally {
-                _scanning.value = false
-                scanJob = null
+                if (scanJob === kotlinx.coroutines.currentCoroutineContext()[Job]) {
+                    _scanning.value = false
+                    scanJob = null
+                }
             }
         }
     }
