@@ -10,8 +10,10 @@ import com.bluebank.blueangel.ble.proto.BleProtoClient
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -64,7 +67,7 @@ class ConnectionManager @Inject constructor(
     @SuppressLint("MissingPermission")
     @Synchronized
     fun connect(device: BluetoothDevice, name: String? = null) {
-        connectionJob?.cancel()
+        val previous = connectionJob
         val target = Target(device.address, name ?: runCatching { device.name }.getOrNull())
         _target.value = target
         prefs.edit()
@@ -73,7 +76,12 @@ class ConnectionManager @Inject constructor(
             .apply()
         _lastError.value = null
         _state.value = State.CONNECTING
-        connectionJob = scope.launch { runConnection(device) }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            previous?.cancelAndJoin()
+            runConnection(device)
+        }
+        connectionJob = job
+        job.start()
     }
 
     /** Reconnect to the remembered device. Returns false when there is none. */
@@ -89,6 +97,9 @@ class ConnectionManager @Inject constructor(
     fun disconnect() {
         connectionJob?.cancel()
         connectionJob = null
+        _client.value?.close()
+        _client.value = null
+        _lastError.value = null
         _state.value = State.DISCONNECTED
     }
 
@@ -100,12 +111,14 @@ class ConnectionManager @Inject constructor(
         val target = _target.value ?: return null
         val job = synchronized(this) { connectionJob.also { connectionJob = null } }
         job?.cancelAndJoin()
+        _client.value = null
         _state.value = State.DISCONNECTED
         delay(LINK_RELEASE_DELAY_MS)
         return bluetoothAdapter()?.getRemoteDevice(target.address)
     }
 
     private suspend fun runConnection(device: BluetoothDevice) {
+        val myJob = coroutineContext[Job]
         var failures = 0
         var everReady = false
         while (coroutineContext.isActive) {
@@ -129,9 +142,11 @@ class ConnectionManager @Inject constructor(
                 Timber.e(t, "connect failed")
                 _lastError.value = t.message ?: "连接失败"
             } finally {
-                protoClient?.close()
-                if (_client.value === protoClient) _client.value = null
-                channel.close()
+                withContext(NonCancellable) {
+                    protoClient?.close()
+                    if (_client.value === protoClient) _client.value = null
+                    channel.closeAndAwait()
+                }
             }
             // A device that never answered is not worth a long retry loop.
             val limit = if (everReady) MAX_RECONNECT_ATTEMPTS else MAX_FIRST_CONNECT_RETRIES
@@ -139,7 +154,12 @@ class ConnectionManager @Inject constructor(
             _state.value = State.CONNECTING
             delay(RECONNECT_DELAY_MS)
         }
-        _state.value = State.DISCONNECTED
+        synchronized(this) {
+            if (connectionJob === myJob) {
+                connectionJob = null
+                _state.value = State.DISCONNECTED
+            }
+        }
     }
 
     private fun loadTarget(): Target? {

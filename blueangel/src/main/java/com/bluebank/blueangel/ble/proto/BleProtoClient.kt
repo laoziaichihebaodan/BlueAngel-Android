@@ -62,7 +62,7 @@ class BleProtoClient(
     }
 
     private sealed interface Signal {
-        data object Progress : Signal
+        class Progress(val received: Int) : Signal
         class Summary(val status: Int, val data: ByteArray) : Signal
         class Failure(val error: ProtoException) : Signal
     }
@@ -70,6 +70,7 @@ class BleProtoClient(
     private class CollectSession(val reqId: Int) {
         val signals = Channel<Signal>(Channel.UNLIMITED)
         val records = ArrayList<ByteArray>()
+        @Volatile var receivedCount = 0
         var totalBytes = 0L
         var crc = 0
         var lastSeq = 0
@@ -146,7 +147,8 @@ class BleProtoClient(
 
     suspend fun setDateTime(unixSeconds: Long) {
         val wire = unixSeconds - BleProtoDefs.Y2K_UNIX_OFFSET
-        require(wire in 1..0xFFFFFFFFL) { "时间超出协议可表示范围" }
+        val maxWire = 0xFFFFFFFFL - BleProtoDefs.Y2K_UNIX_OFFSET
+        require(wire in 1..maxWire) { "时间超出协议可表示范围" }
         command(Op.SYS_DATETIME_SET, le32(wire))
     }
 
@@ -240,13 +242,16 @@ class BleProtoClient(
                     current.signals.receive()
                 } ?: throw ProtoDataException(
                     "等待设备数据超时（${STREAM_INACTIVITY_TIMEOUT_MS / 1000} 秒无数据），" +
-                        "已接收 ${current.records.size} 条"
+                        "已接收 ${current.receivedCount} 条"
                 )
                 when (signal) {
-                    Signal.Progress -> onProgress(current.records.size)
+                    is Signal.Progress -> onProgress(signal.received)
                     is Signal.Failure -> throw signal.error
                     is Signal.Summary -> {
                         verifySummary(current, signal)
+                        if (current.lostFrames > 0) {
+                            Timber.w("LOG_COLLECT completed with %d seq gap(s)", current.lostFrames)
+                        }
                         abortOnExit = false
                         return@withLock CollectResult(current.records, current.lostFrames)
                     }
@@ -271,6 +276,9 @@ class BleProtoClient(
 
     private fun verifySummary(current: CollectSession, summary: Signal.Summary) {
         if (summary.status != Status.OK) throw ProtoStatusException(Op.LOG_COLLECT, summary.status)
+        if (summary.data.size < BleProtoDefs.SUMMARY_LENGTH) {
+            throw ProtoDataException("LOG_COLLECT 汇总长度错误：${summary.data.size}")
+        }
         val count = summary.data.u32(0)
         val bytes = summary.data.u32(4)
         val crc = summary.data.u16(8)
@@ -368,18 +376,21 @@ class BleProtoClient(
             Op.name(opcode), reqId, Status.name(status), data.size,
         )
 
-        // The LOG_COLLECT summary shares opcode/req_id with the start ACK and
-        // is told apart by its 10-byte body (the ACK carries no data).
+        // The LOG_COLLECT summary shares opcode/req_id with the start ACK.
+        // Once the start ACK has been completed, or whenever the 10-byte
+        // summary body arrives, route it to the active session.
         val current = session
+        val entry = pending
+        val waitingForThisAck = entry != null && !entry.result.isCompleted &&
+            entry.opcode == opcode && entry.reqId == reqId
         if (current != null && opcode == Op.LOG_COLLECT && reqId == current.reqId &&
-            data.size == BleProtoDefs.SUMMARY_LENGTH
+            (data.size == BleProtoDefs.SUMMARY_LENGTH || !waitingForThisAck)
         ) {
             current.signals.trySend(Signal.Summary(status, data))
             return
         }
 
-        val entry = pending
-        if (entry != null && entry.opcode == opcode && entry.reqId == reqId) {
+        if (waitingForThisAck) {
             entry.result.complete(Response(status, data))
             return
         }
@@ -391,7 +402,8 @@ class BleProtoClient(
         if (current.failed) return
         try {
             parseChunk(current, chunk)
-            current.signals.trySend(Signal.Progress)
+            current.receivedCount = current.records.size
+            current.signals.trySend(Signal.Progress(current.receivedCount))
         } catch (e: ProtoDataException) {
             current.failed = true
             current.signals.trySend(Signal.Failure(e))
@@ -414,7 +426,7 @@ class BleProtoClient(
         } else {
             val expected = (current.lastSeq + 1) and 0xFFFF
             if (seq != expected) {
-                current.lostFrames += if (seq > expected) seq - expected else 1
+                current.lostFrames += (seq - expected) and 0xFFFF
                 Timber.w("Stream seq gap: expected %d, got %d", expected, seq)
             }
         }
@@ -458,8 +470,8 @@ class BleProtoClient(
         private val EMPTY = ByteArray(0)
         const val SYS_TIMEOUT_MS = 5_000L
         const val COUNT_TIMEOUT_MS = 30_000L
-        const val COLLECT_ACK_TIMEOUT_MS = 5_000L
-        const val STREAM_INACTIVITY_TIMEOUT_MS = 5_000L
+        const val COLLECT_ACK_TIMEOUT_MS = 30_000L
+        const val STREAM_INACTIVITY_TIMEOUT_MS = 15_000L
         const val COMMIT_TIMEOUT_MS = 5_000L
         const val CANCEL_TIMEOUT_MS = 3_000L
         const val CLEAR_TIMEOUT_MS = 5_000L

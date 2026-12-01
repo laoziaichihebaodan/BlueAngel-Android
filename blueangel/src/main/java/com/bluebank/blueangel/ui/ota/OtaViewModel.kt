@@ -13,7 +13,11 @@ import com.bluebank.blueangel.operation.OperationCoordinator.Operation
 import com.bluebank.blueangel.ota.FirmwarePackage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -23,6 +27,7 @@ import no.nordicsemi.android.mcumgr.dfu.FirmwareUpgradeController
 import no.nordicsemi.android.mcumgr.dfu.mcuboot.FirmwareUpgradeManager
 import no.nordicsemi.android.mcumgr.exception.McuMgrException
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import javax.inject.Inject
 
 /**
@@ -65,7 +70,10 @@ class OtaViewModel @Inject constructor(
 
     val connectionState = connectionManager.state
     val deviceInfo = deviceInfoRepository.info
+    val activeOperation = operationCoordinator.activeOperation
 
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var transport: McuMgrBleTransport? = null
     private var upgradeManager: FirmwareUpgradeManager? = null
     private var currentProgress = 0
     private var uploadStartedAt = 0L
@@ -115,19 +123,19 @@ class OtaViewModel @Inject constructor(
             var linkReleased = false
             try {
                 // Parse first: a bad package must not cost us the connection.
-                val data = context.contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
-                    ?: throw IllegalArgumentException("无法读取固件文件")
+                val data = readFirmwareBytes(file)
                 val images = FirmwarePackage.parse(data)
 
                 val device = connectionManager.releaseForOta()
                     ?: throw IllegalStateException("设备未连接")
                 linkReleased = true
 
-                val transport = McuMgrBleTransport(context, device)
-                val manager = FirmwareUpgradeManager(transport, otaCallback)
+                val bleTransport = McuMgrBleTransport(context, device)
+                val manager = FirmwareUpgradeManager(bleTransport, otaCallback)
+                transport = bleTransport
                 upgradeManager = manager
                 manager.setMode(FirmwareUpgradeManager.Mode.TEST_AND_CONFIRM)
-                transport.requestConnPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                bleTransport.requestConnPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
 
                 val settings = FirmwareUpgradeManager.Settings.Builder()
                     .setEraseAppSettings(false)
@@ -136,11 +144,37 @@ class OtaViewModel @Inject constructor(
                     .setMemoryAlignment(4)
                     .build()
                 manager.start(images, settings)
+            } catch (e: CancellationException) {
+                finish(reconnect = false)
+                throw e
             } catch (error: Throwable) {
                 Timber.e(error, "OTA start failed")
                 _state.value = OtaState.Failed(describe(error))
                 finish(reconnect = linkReleased)
             }
+        }
+    }
+
+    private fun readFirmwareBytes(file: SelectedFile): ByteArray {
+        if (file.size != null && file.size > MAX_FIRMWARE_BYTES) {
+            throw IllegalArgumentException("固件文件过大（超过 ${MAX_FIRMWARE_BYTES / (1024 * 1024)} MB）")
+        }
+        val input = context.contentResolver.openInputStream(file.uri)
+            ?: throw IllegalArgumentException("无法读取固件文件")
+        return input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val read = stream.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > MAX_FIRMWARE_BYTES) {
+                    throw IllegalArgumentException("固件文件过大（超过 ${MAX_FIRMWARE_BYTES / (1024 * 1024)} MB）")
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
         }
     }
 
@@ -220,9 +254,21 @@ class OtaViewModel @Inject constructor(
     }
 
     private fun finish(reconnect: Boolean) {
+        val manager = upgradeManager
+        val activeTransport = transport
         upgradeManager = null
-        operationCoordinator.finish(Operation.OTA)
-        if (reconnect && !connectionManager.reconnect()) Timber.w("No device to reconnect")
+        transport = null
+        manager?.setFirmwareUpgradeCallback(null)
+        activeTransport?.release()
+        if (reconnect) {
+            cleanupScope.launch {
+                if (activeTransport != null) delay(SMP_RELEASE_DELAY_MS)
+                operationCoordinator.finish(Operation.OTA)
+                if (!connectionManager.reconnect()) Timber.w("No device to reconnect")
+            }
+        } else {
+            operationCoordinator.finish(Operation.OTA)
+        }
     }
 
     private fun describe(error: Throwable): String = when (error) {
@@ -232,9 +278,22 @@ class OtaViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        val manager = upgradeManager
+        val activeTransport = transport
+        upgradeManager = null
+        transport = null
+        manager?.setFirmwareUpgradeCallback(null)
         if (_state.value.isRunning) {
-            upgradeManager?.cancel()
+            manager?.cancel()
+            activeTransport?.release()
             operationCoordinator.finish(Operation.OTA)
+        } else {
+            activeTransport?.release()
         }
+    }
+
+    private companion object {
+        const val MAX_FIRMWARE_BYTES = 16L * 1024 * 1024
+        const val SMP_RELEASE_DELAY_MS = 600L
     }
 }

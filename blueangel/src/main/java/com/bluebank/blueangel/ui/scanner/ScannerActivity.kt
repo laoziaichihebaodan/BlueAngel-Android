@@ -3,14 +3,22 @@ package com.bluebank.blueangel.ui.scanner
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -39,10 +47,20 @@ class ScannerActivity : AppCompatActivity() {
     private lateinit var binding: ActivityScannerBinding
     private lateinit var adapter: DeviceListAdapter
     private var mainLaunched = false
+    private var permissionRequestedOnce = false
+
+    private val systemStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            updateAccess()
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { updateAccess() }
+    ) {
+        permissionRequestedOnce = true
+        updateAccess()
+    }
 
     private val enableBluetoothLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -61,7 +79,11 @@ class ScannerActivity : AppCompatActivity() {
             insets
         }
 
-        adapter = DeviceListAdapter { viewModel.connect(it) }
+        adapter = DeviceListAdapter {
+            if (viewModel.connectionState.value != ConnectionManager.State.CONNECTING) {
+                viewModel.connect(it)
+            }
+        }
         binding.deviceList.layoutManager = LinearLayoutManager(this)
         binding.deviceList.adapter = adapter
 
@@ -80,10 +102,23 @@ class ScannerActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            }
+        }
+        ContextCompat.registerReceiver(
+            this, systemStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         updateAccess()
     }
 
     override fun onStop() {
+        try {
+            unregisterReceiver(systemStateReceiver)
+        } catch (_: IllegalArgumentException) {
+            // Receiver was not registered.
+        }
         viewModel.stopScan()
         super.onStop()
     }
@@ -144,21 +179,39 @@ class ScannerActivity : AppCompatActivity() {
         }
     }
 
-    /** Show the permission / Bluetooth card, or start scanning when both are fine. */
+    /** Show the permission / Bluetooth / Location card, or start scanning when all are fine. */
     private fun updateAccess() {
         if (mainLaunched) return
         val hasPermissions = hasBlePermissions()
         val bluetoothOn = hasPermissions && isBluetoothOn()
-        val usable = hasPermissions && bluetoothOn
+        val locationOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || isLocationEnabled()
+        val usable = hasPermissions && bluetoothOn && locationOk
 
         binding.permissionCard.isVisible = !usable
         binding.scanContainer.isVisible = usable
         if (!hasPermissions) {
+            val permanentlyDenied = permissionRequestedOnce && requiredBlePermissions().any { p ->
+                ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(this, p)
+            }
             binding.permissionTitle.text = "需要蓝牙权限"
-            binding.permissionText.text = "应用通过蓝牙查找并连接眼镜，用于读取设备信息、获取数据和升级固件。"
-            binding.permissionButton.text = "授予权限"
+            binding.permissionText.text = if (permanentlyDenied) {
+                "蓝牙权限已被拒绝，请在系统设置中手动授予权限后返回。"
+            } else {
+                "应用通过蓝牙查找并连接眼镜，用于读取设备信息、获取数据和升级固件。"
+            }
+            binding.permissionButton.text = if (permanentlyDenied) "前往设置" else "授予权限"
             binding.permissionButton.setOnClickListener {
-                permissionLauncher.launch(requiredBlePermissions())
+                if (permanentlyDenied) {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null),
+                        )
+                    )
+                } else {
+                    permissionLauncher.launch(requiredBlePermissions())
+                }
             }
         } else if (!bluetoothOn) {
             binding.permissionTitle.text = "蓝牙已关闭"
@@ -167,11 +220,25 @@ class ScannerActivity : AppCompatActivity() {
             binding.permissionButton.setOnClickListener {
                 enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
             }
+        } else if (!locationOk) {
+            binding.permissionTitle.text = "位置服务已关闭"
+            binding.permissionText.text = "当前系统版本需要开启定位服务才能扫描附近蓝牙设备。"
+            binding.permissionButton.text = "开启定位"
+            binding.permissionButton.setOnClickListener {
+                startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            }
         }
 
-        if (usable && viewModel.connectionState.value == ConnectionManager.State.DISCONNECTED) {
+        if (!usable) {
+            viewModel.stopScan()
+        } else if (viewModel.connectionState.value == ConnectionManager.State.DISCONNECTED) {
             viewModel.startScan()
         }
+    }
+
+    private fun isLocationEnabled(): Boolean {
+        val manager = getSystemService(LocationManager::class.java) ?: return false
+        return LocationManagerCompat.isLocationEnabled(manager)
     }
 
     private fun hasBlePermissions(): Boolean = requiredBlePermissions().all { permission ->

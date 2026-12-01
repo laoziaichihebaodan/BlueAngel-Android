@@ -32,16 +32,20 @@ class DeviceViewModel @Inject constructor(
     private val _syncingTime = MutableStateFlow(false)
     val syncingTime: StateFlow<Boolean> = _syncingTime
 
+    private val _actionRunning = MutableStateFlow(false)
+    val actionRunning: StateFlow<Boolean> = _actionRunning
+
     /** One-shot messages for a Snackbar. */
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
 
     fun refresh() {
+        if (activeOperation.value != OperationCoordinator.Operation.NONE) return
         viewModelScope.launch { repository.refresh() }
     }
 
     fun syncTime() {
-        if (_syncingTime.value) return
+        if (_syncingTime.value || activeOperation.value != OperationCoordinator.Operation.NONE) return
         _syncingTime.value = true
         viewModelScope.launch {
             try {
@@ -79,6 +83,8 @@ class DeviceViewModel @Inject constructor(
 
     /** Run one device command and report its outcome as a message. */
     private fun runAction(name: String, success: String, block: suspend () -> Unit) {
+        if (_actionRunning.value || activeOperation.value != OperationCoordinator.Operation.NONE) return
+        _actionRunning.value = true
         viewModelScope.launch {
             try {
                 block()
@@ -88,6 +94,8 @@ class DeviceViewModel @Inject constructor(
             } catch (t: Throwable) {
                 Timber.w(t, "%s failed", name)
                 _messages.send("${name}失败：${t.message ?: "未知错误"}")
+            } finally {
+                _actionRunning.value = false
             }
         }
     }

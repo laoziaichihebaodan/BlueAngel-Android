@@ -20,14 +20,21 @@ object FirmwarePackage {
         if (!isZip(bytes)) return ImageSet().add(bytes)
 
         val entries = readZip(bytes)
-        val manifestBytes = entries["manifest.json"]
-            ?: throw IllegalArgumentException("ZIP 包中缺少 manifest.json")
+        val manifestBytes = entries["manifest.json"] ?: run {
+            val nested = entries.keys.any { it.endsWith("/manifest.json") }
+            throw IllegalArgumentException(
+                if (nested) "请选择内层的 dfu_application.zip（manifest.json 需在压缩包根目录）"
+                else "ZIP 包中缺少 manifest.json"
+            )
+        }
         val manifest = gson.fromJson(String(manifestBytes), ManifestDto::class.java)
-        val files = manifest.files.filter { it.type == null || it.type == "mcuboot" || it.type == "application" }
+            ?: throw IllegalArgumentException("ZIP 包中 manifest.json 为空或格式错误")
+        val files = manifest.files.orEmpty()
+            .filter { it.type == null || it.type == "mcuboot" || it.type == "application" }
         if (files.isEmpty()) throw IllegalArgumentException("ZIP 包中没有 MCUboot 固件")
 
         val images = ImageSet()
-        files.forEachIndexed { index, file ->
+        files.forEach { file ->
             val content = entries[file.file]
                 ?: throw IllegalArgumentException("ZIP 包中缺少 ${file.file}")
             val slot = if (file.slot >= 0) file.slot else TargetImage.SLOT_SECONDARY
@@ -54,7 +61,7 @@ object FirmwarePackage {
     }
 
     private class ManifestDto {
-        val files: List<FileDto> = emptyList()
+        val files: List<FileDto>? = emptyList()
     }
 
     private class FileDto {

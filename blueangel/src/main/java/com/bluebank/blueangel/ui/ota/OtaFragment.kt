@@ -14,6 +14,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.bluebank.blueangel.R
 import com.bluebank.blueangel.ble.ConnectionManager
 import com.bluebank.blueangel.databinding.FragmentOtaBinding
+import com.bluebank.blueangel.operation.OperationCoordinator.Operation
 import com.bluebank.blueangel.ui.Formats
 import com.bluebank.blueangel.ui.Tone
 import com.bluebank.blueangel.ui.applyTone
@@ -59,8 +60,9 @@ class OtaFragment : Fragment(R.layout.fragment_ota) {
                         viewModel.state,
                         viewModel.selectedFile,
                         viewModel.connectionState,
-                    ) { state, file, connection ->
-                        render(binding, state, file, connection)
+                        viewModel.activeOperation,
+                    ) { state, file, connection, operation ->
+                        render(binding, state, file, connection, operation)
                     }.collect {}
                 }
                 launch {
@@ -77,8 +79,10 @@ class OtaFragment : Fragment(R.layout.fragment_ota) {
         state: OtaState,
         file: OtaViewModel.SelectedFile?,
         connection: ConnectionManager.State,
+        operation: Operation,
     ) {
         val running = state.isRunning
+        val otherBusy = operation != Operation.NONE && operation != Operation.OTA
 
         binding.fileName.text = file?.name ?: "未选择固件包"
         binding.fileDetail.text = when {
@@ -90,9 +94,10 @@ class OtaFragment : Fragment(R.layout.fragment_ota) {
         binding.selectFile.text = if (file == null) "选择" else "更换"
 
         binding.startOta.isVisible = !running
-        binding.startOta.isEnabled = file != null && connection == ConnectionManager.State.READY
+        binding.startOta.isEnabled = file != null && connection == ConnectionManager.State.READY && !otherBusy
         binding.startOta.text = when {
             connection != ConnectionManager.State.READY -> "设备未连接"
+            otherBusy -> "设备正忙（${operation.label}）"
             file == null -> "请先选择固件包"
             state is OtaState.Failed || state is OtaState.Cancelled -> "重新升级"
             else -> "开始升级"
@@ -142,7 +147,10 @@ class OtaFragment : Fragment(R.layout.fragment_ota) {
             .forEachIndexed { index, step -> styleStep(step, index, phase) }
 
         val message: Pair<String, Tone>? = when (state) {
-            OtaState.Success -> "新固件已生效，正在重新连接眼镜。" to Tone.OK
+            OtaState.Success -> (
+                if (connection == ConnectionManager.State.READY) "新固件已生效，已重新连接眼镜。"
+                else "新固件已生效，正在重新连接眼镜。"
+            ) to Tone.OK
             OtaState.Cancelled -> "升级已取消，眼镜仍在运行原固件。" to Tone.OFF
             is OtaState.Failed -> state.error to Tone.ERROR
             else -> null

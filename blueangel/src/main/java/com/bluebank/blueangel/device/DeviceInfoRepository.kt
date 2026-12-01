@@ -9,7 +9,9 @@ import com.bluebank.blueangel.ble.proto.ProtoStatusException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -60,6 +62,7 @@ class DeviceInfoRepository @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val refreshMutex = Mutex()
+    private var refreshJob: Job? = null
 
     private val _info = MutableStateFlow(DeviceInfo())
     val info: StateFlow<DeviceInfo> = _info
@@ -67,7 +70,12 @@ class DeviceInfoRepository @Inject constructor(
     init {
         scope.launch {
             connectionManager.clientFlow.collect { client ->
-                if (client == null) _info.value = DeviceInfo() else launch { refresh() }
+                refreshJob?.cancel()
+                if (client == null) {
+                    _info.value = DeviceInfo()
+                } else {
+                    refreshJob = launch { refresh() }
+                }
             }
         }
     }
@@ -79,24 +87,24 @@ class DeviceInfoRepository @Inject constructor(
         _info.update { it.copy(loading = true, error = null) }
         try {
             read("固件版本", failed, { client.getFirmwareVersion() }) { v ->
-                _info.update { it.copy(firmwareVersion = v.toString()) }
+                updateIfCurrent(client) { it.copy(firmwareVersion = v.toString()) }
             }
             read("硬件版本", failed, { client.getHardwareStage() }) { v ->
-                _info.update { it.copy(hardwareStage = v) }
+                updateIfCurrent(client) { it.copy(hardwareStage = v) }
             }
             read("序列号", failed, { client.getSerialNumber() }) { v ->
-                _info.update { it.copy(serialNumber = v) }
+                updateIfCurrent(client) { it.copy(serialNumber = v) }
             }
             read("协议版本", failed, { client.getProtocolVersion() }) { v ->
-                _info.update { it.copy(protocolVersion = v.toString()) }
+                updateIfCurrent(client) { it.copy(protocolVersion = v.toString()) }
             }
             read("设备时间", failed, { readClock(client) }) { v ->
-                _info.update { it.copy(clock = v) }
+                updateIfCurrent(client) { it.copy(clock = v) }
             }
             readMode(client)
-            _info.update { it.copy(mtu = client.mtu) }
+            updateIfCurrent(client) { it.copy(mtu = client.mtu) }
         } finally {
-            _info.update {
+            updateIfCurrent(client) {
                 it.copy(
                     loading = false,
                     loaded = true,
@@ -104,6 +112,12 @@ class DeviceInfoRepository @Inject constructor(
                         ?.joinToString("、", postfix = " 读取失败"),
                 )
             }
+        }
+    }
+
+    private fun updateIfCurrent(client: BleProtoClient, transform: (DeviceInfo) -> DeviceInfo) {
+        if (connectionManager.client === client) {
+            _info.update(transform)
         }
     }
 
@@ -130,14 +144,24 @@ class DeviceInfoRepository @Inject constructor(
 
     /**
      * Switch the operating mode. Shipping mode powers the device off, so
-     * there is nothing to read back in that case.
+     * we disconnect cleanly instead of letting ConnectionManager auto-reconnect.
      */
     suspend fun setMode(mode: Int) {
         val client = requireClient()
         client.setMode(mode)
-        if (mode != BleProtoDefs.MODE_SHIPPING) {
-            val current = client.getMode()
-            _info.update { it.copy(mode = current) }
+        if (mode == BleProtoDefs.MODE_SHIPPING) {
+            delay(SHIPPING_DISCONNECT_DELAY_MS)
+            connectionManager.disconnect()
+        } else {
+            try {
+                val current = client.getMode()
+                updateIfCurrent(client) { it.copy(mode = current) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ProtoStatusException) {
+                Timber.i("SYS_MODE_GET unavailable after SYS_MODE_SET: %s", e.message)
+                updateIfCurrent(client) { it.copy(mode = mode) }
+            }
         }
     }
 
@@ -153,7 +177,7 @@ class DeviceInfoRepository @Inject constructor(
     private suspend fun readMode(client: BleProtoClient) {
         try {
             val mode = client.getMode()
-            _info.update { it.copy(mode = mode) }
+            updateIfCurrent(client) { it.copy(mode = mode) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ProtoStatusException) {
@@ -161,6 +185,10 @@ class DeviceInfoRepository @Inject constructor(
         } catch (t: Throwable) {
             Timber.w(t, "SYS_MODE_GET failed")
         }
+    }
+
+    private companion object {
+        const val SHIPPING_DISCONNECT_DELAY_MS = 150L
     }
 
     private suspend fun <T> read(

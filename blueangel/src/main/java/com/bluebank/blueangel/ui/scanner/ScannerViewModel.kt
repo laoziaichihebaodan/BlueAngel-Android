@@ -1,6 +1,7 @@
 package com.bluebank.blueangel.ui.scanner
 
 import android.annotation.SuppressLint
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bluebank.blueangel.ble.ConnectionManager
@@ -51,27 +52,45 @@ class ScannerViewModel @Inject constructor(
                 coroutineScope {
                     val latest = linkedMapOf<String, DiscoveredDevice>()
                     val samples = mutableMapOf<String, ArrayDeque<Int>>()
+                    val lastSeen = mutableMapOf<String, Long>()
+
+                    fun publish(nowMs: Long) {
+                        val expired = lastSeen.entries
+                            .filter { nowMs - it.value > STALE_DEVICE_MS }
+                            .map { it.key }
+                        for (address in expired) {
+                            latest.remove(address)
+                            samples.remove(address)
+                            lastSeen.remove(address)
+                        }
+                        val updated = latest.mapValues { (address, device) ->
+                            val readings = samples.getValue(address)
+                            device.copy(rssi = kotlin.math.round(readings.average()).toInt())
+                        }
+                        // Start with the current order so a stable band sort preserves
+                        // relative positions when devices remain in the same band.
+                        val previous = _devices.value.mapNotNull { updated[it.device.address] }
+                        val previousAddresses = previous.mapTo(mutableSetOf()) { it.device.address }
+                        val ordered = previous + updated.filterKeys { it !in previousAddresses }.values
+                        _devices.value = sortBySignalBand(ordered) { it.rssi }
+                    }
+
                     launch {
                         while (isActive) {
                             delay(1_000)
-                            val updated = latest.mapValues { (address, device) ->
-                                val readings = samples.getValue(address)
-                                device.copy(rssi = kotlin.math.round(readings.average()).toInt())
-                            }
-                            // Start with the current order so a stable band sort preserves
-                            // relative positions when devices remain in the same band.
-                            val previous = _devices.value.mapNotNull { updated[it.device.address] }
-                            val previousAddresses = previous.mapTo(mutableSetOf()) { it.device.address }
-                            val ordered = previous + updated.filterKeys { it !in previousAddresses }.values
-                            _devices.value = sortBySignalBand(ordered) { it.rssi }
+                            publish(SystemClock.elapsedRealtime())
                         }
                     }
                     scanner.scan().collect { found ->
+                        val now = SystemClock.elapsedRealtime()
                         val address = found.device.address
+                        val wasEmpty = latest.isEmpty()
                         latest[address] = found
+                        lastSeen[address] = now
                         val readings = samples.getOrPut(address) { ArrayDeque() }
                         if (readings.size == 5) readings.removeFirst()
                         readings.addLast(found.rssi)
+                        if (wasEmpty) publish(now)
                     }
                 }
             } catch (e: CancellationException) {
@@ -108,5 +127,9 @@ class ScannerViewModel @Inject constructor(
 
     override fun onCleared() {
         stopScan()
+    }
+
+    private companion object {
+        const val STALE_DEVICE_MS = 10_000L
     }
 }

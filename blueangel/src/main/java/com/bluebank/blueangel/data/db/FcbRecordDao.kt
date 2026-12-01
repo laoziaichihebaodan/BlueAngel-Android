@@ -16,7 +16,7 @@ interface FcbRecordDao {
     @Query("SELECT COUNT(*) FROM fcb_records")
     fun observeCount(): Flow<Int>
 
-    @Query("SELECT * FROM fcb_records ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    @Query("SELECT * FROM fcb_records ORDER BY id DESC LIMIT :limit")
     fun observeLatest(limit: Int): Flow<List<FcbRecordEntity>>
 
     @Query("SELECT * FROM fcb_records WHERE id = :id")

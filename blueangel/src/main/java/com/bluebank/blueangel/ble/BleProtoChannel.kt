@@ -8,11 +8,16 @@ import com.bluebank.blueangel.ble.proto.BleProtoDefs
 import com.bluebank.blueangel.ble.proto.ProtoChannel
 import com.bluebank.blueangel.ble.proto.ProtoDisconnectedException
 import com.bluebank.blueangel.ble.proto.ProtoEvent
+import com.bluebank.blueangel.ble.proto.ProtoException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import no.nordicsemi.android.ble.BleManager
 import no.nordicsemi.android.ble.observer.ConnectionObserver
 import timber.log.Timber
@@ -54,15 +59,27 @@ class BleProtoChannel(
 
         override fun initialize() {
             // LOG_COLLECT needs ATT MTU >= 147; ask for the firmware maximum.
-            requestMtu(BleProtoDefs.PREFERRED_ATT_MTU).enqueue()
+            requestMtu(BleProtoDefs.PREFERRED_ATT_MTU)
+                .fail { _, status -> Timber.w("MTU request failed (status=%d)", status) }
+                .enqueue()
             setIndicationCallback(controlPoint).with { _, data ->
                 data.value?.let { events.trySend(ProtoEvent.ControlPoint(it)) }
             }
             setNotificationCallback(dataStream).with { _, data ->
                 data.value?.let { events.trySend(ProtoEvent.Stream(it)) }
             }
-            enableIndications(controlPoint).enqueue()
-            enableNotifications(dataStream).enqueue()
+            enableIndications(controlPoint)
+                .fail { _, status ->
+                    Timber.e("enableIndications failed (status=%d), disconnecting", status)
+                    disconnect().enqueue()
+                }
+                .enqueue()
+            enableNotifications(dataStream)
+                .fail { _, status ->
+                    Timber.e("enableNotifications failed (status=%d), disconnecting", status)
+                    disconnect().enqueue()
+                }
+                .enqueue()
         }
 
         override fun onServicesInvalidated() {
@@ -77,6 +94,11 @@ class BleProtoChannel(
                 .done { onDone() }
                 .fail { _, status -> onFail(status) }
                 .enqueue()
+        }
+
+        fun abortAndDisconnect() {
+            cancelQueue()
+            disconnect().enqueue()
         }
     }
 
@@ -108,21 +130,27 @@ class BleProtoChannel(
 
     /** Connect and wait until service discovery, MTU exchange and CCCD setup are done. */
     suspend fun connect() {
-        withTimeout(CONNECT_TIMEOUT_MS) {
-            suspendCancellableCoroutine { continuation ->
-                manager.connect(device)
-                    .useAutoConnect(false)
-                    .retry(2, 200)
-                    .done { if (continuation.isActive) continuation.resume(Unit) }
-                    .fail { _, status ->
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(
-                                ProtoDisconnectedException("连接失败（GATT status=$status）")
-                            )
+        try {
+            withTimeout(CONNECT_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    continuation.invokeOnCancellation { close() }
+                    manager.connect(device)
+                        .useAutoConnect(false)
+                        .retry(2, 200)
+                        .done { if (continuation.isActive) continuation.resume(Unit) }
+                        .fail { _, status ->
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(
+                                    ProtoDisconnectedException("连接失败（GATT status=$status）")
+                                )
+                            }
                         }
-                    }
-                    .enqueue()
+                        .enqueue()
+                }
             }
+        } catch (_: TimeoutCancellationException) {
+            close()
+            throw ProtoDisconnectedException("连接超时")
         }
     }
 
@@ -135,32 +163,48 @@ class BleProtoChannel(
         if (frame.size > limit) {
             throw ProtoDisconnectedException("命令超过当前 MTU：${frame.size} > $limit")
         }
-        withTimeout(WRITE_TIMEOUT_MS) {
-            suspendCancellableCoroutine { continuation ->
-                manager.write(
-                    frame,
-                    onDone = { if (continuation.isActive) continuation.resume(Unit) },
-                    onFail = { status ->
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(
-                                ProtoDisconnectedException("写入失败（GATT status=$status）")
-                            )
-                        }
-                    },
-                )
+        try {
+            withTimeout(WRITE_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    manager.write(
+                        frame,
+                        onDone = { if (continuation.isActive) continuation.resume(Unit) },
+                        onFail = { status ->
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(
+                                    ProtoDisconnectedException("写入失败（GATT status=$status）")
+                                )
+                            }
+                        },
+                    )
+                }
             }
+        } catch (_: TimeoutCancellationException) {
+            throw ProtoException("写入超时")
         }
     }
 
     fun close() {
         ready = false
-        manager.disconnect().enqueue()
+        manager.abortAndDisconnect()
         events.close()
+    }
+
+    /** Disconnect and wait briefly for the GATT link to actually close. */
+    suspend fun closeAndAwait() {
+        val waitForLink = ready || manager.isConnected
+        close()
+        if (waitForLink) {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(DISCONNECT_WAIT_TIMEOUT_MS) { linkLost.await() }
+            }
+        }
     }
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 20_000L
         const val WRITE_TIMEOUT_MS = 5_000L
+        const val DISCONNECT_WAIT_TIMEOUT_MS = 2_000L
         const val ATT_OVERHEAD = 3
     }
 }

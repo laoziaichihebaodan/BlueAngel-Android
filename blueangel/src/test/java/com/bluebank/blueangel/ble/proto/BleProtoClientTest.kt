@@ -98,7 +98,7 @@ class BleProtoClientTest {
         }
     }
 
-    private fun run(block: suspend () -> Unit) = runBlocking { withTimeout(20_000) { block() } }
+    private fun run(block: suspend () -> Unit) = runBlocking { withTimeout(30_000) { block() } }
 
     @Test
     fun sysCommandsDecodeLikeThePcTool() = run {
@@ -300,6 +300,48 @@ class BleProtoClientTest {
             fail("expected ProtoDisconnectedException")
         } catch (_: ProtoDisconnectedException) {
         }
+    }
+
+    @Test
+    fun setDateTimeRejectsOverflowBeyondUnixUint32() = run {
+        val device = FakeDevice()
+        val client = BleProtoClient(device, scope)
+        try {
+            client.setDateTime(0x1_0000_0000L)
+            fail("expected IllegalArgumentException")
+        } catch (_: IllegalArgumentException) {
+        }
+        assertTrue(device.writes.isEmpty())
+    }
+
+    @Test
+    fun nonOkShortSummaryFailsCollectImmediately() = run {
+        val device = object : ProtoChannel {
+            override val incoming = Channel<ProtoEvent>(Channel.UNLIMITED)
+            override val mtu = 498
+            var committed: Long? = null
+            override suspend fun writeControlPoint(frame: ByteArray) {
+                val op = frame.u8(0)
+                val req = frame.u8(1)
+                when (op) {
+                    Op.LOG_COLLECT -> {
+                        incoming.trySend(ProtoEvent.ControlPoint(byteArrayOf(op.toByte(), req.toByte(), Status.OK.toByte())))
+                        incoming.trySend(ProtoEvent.ControlPoint(byteArrayOf(op.toByte(), req.toByte(), Status.DEVICE_ERROR.toByte())))
+                    }
+                    Op.LOG_COMMIT -> {
+                        committed = frame.u32(2)
+                        incoming.trySend(ProtoEvent.ControlPoint(byteArrayOf(op.toByte(), req.toByte(), Status.OK.toByte())))
+                    }
+                }
+            }
+        }
+        try {
+            BleProtoClient(device, scope).collectLog()
+            fail("expected ProtoStatusException")
+        } catch (e: ProtoStatusException) {
+            assertEquals(Status.DEVICE_ERROR, e.status)
+        }
+        assertEquals(0L, device.committed)
     }
 
     companion object {

@@ -21,4 +21,10 @@ class SignalBandSortTest {
         val movesUp = listOf(Device("a", -76), Device("b", -74), Device("c", -80))
         assertEquals(listOf("b", "a", "c"), sortBySignalBand(movesUp) { it.rssi }.map { it.id })
     }
+
+    @Test
+    fun `invalid non-negative rssi values sort to the end`() {
+        val readings = listOf(0, -85, 127, -60)
+        assertEquals(listOf(-60, -85, 0, 127), sortBySignalBand(readings) { it })
+    }
 }

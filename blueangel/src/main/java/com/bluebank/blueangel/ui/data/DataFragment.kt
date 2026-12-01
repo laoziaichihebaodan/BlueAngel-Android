@@ -14,6 +14,7 @@ import com.bluebank.blueangel.R
 import com.bluebank.blueangel.ble.ConnectionManager
 import com.bluebank.blueangel.databinding.FragmentDataBinding
 import com.bluebank.blueangel.dump.FcbDumpManager
+import com.bluebank.blueangel.operation.OperationCoordinator.Operation
 import com.bluebank.blueangel.ui.Tone
 import com.bluebank.blueangel.ui.applyTone
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -48,6 +49,10 @@ class DataFragment : Fragment(R.layout.fragment_data) {
         binding.recordList.layoutManager = LinearLayoutManager(requireContext())
         binding.recordList.adapter = adapter
 
+        binding.advanceSwitch.isChecked = viewModel.advanceCursor.value
+        binding.advanceSwitch.setOnCheckedChangeListener { _, isChecked ->
+            viewModel.setAdvanceCursor(isChecked)
+        }
         binding.refreshCountButton.setOnClickListener { viewModel.refreshPending() }
         binding.collectButton.setOnClickListener {
             viewModel.collect(advanceCursor = binding.advanceSwitch.isChecked)
@@ -86,8 +91,9 @@ class DataFragment : Fragment(R.layout.fragment_data) {
                         viewModel.connectionState,
                         viewModel.pending,
                         viewModel.dumpState,
-                    ) { connection, pending, state ->
-                        renderDevice(binding, connection, pending, state)
+                        viewModel.activeOperation,
+                    ) { connection, pending, state, operation ->
+                        renderDevice(binding, connection, pending, state, operation)
                     }.collect {}
                 }
                 launch {
@@ -97,16 +103,21 @@ class DataFragment : Fragment(R.layout.fragment_data) {
                     }
                 }
                 launch {
-                    combine(viewModel.localCount, viewModel.records) { count, shown ->
-                        count to shown.size
-                    }.collect { (count, shown) ->
+                    combine(
+                        viewModel.localCount,
+                        viewModel.records,
+                        viewModel.exporting,
+                    ) { count, shown, exporting ->
+                        Triple(count, shown.size, exporting)
+                    }.collect { (count, shown, exporting) ->
                         binding.localTitle.text = when {
                             count == 0 -> "本地记录"
                             count > shown -> "本地记录 · $count 条（显示最近 $shown 条）"
                             else -> "本地记录 · $count 条"
                         }
-                        binding.exportButton.isEnabled = count > 0
-                        binding.clearButton.isEnabled = count > 0
+                        binding.exportButton.isEnabled = count > 0 && !exporting
+                        binding.exportButton.text = if (exporting) "导出中…" else "导出 CSV"
+                        binding.clearButton.isEnabled = count > 0 && !exporting
                     }
                 }
                 launch {
@@ -123,9 +134,11 @@ class DataFragment : Fragment(R.layout.fragment_data) {
         connection: ConnectionManager.State,
         pending: FcbDumpManager.Pending,
         state: FcbDumpManager.State,
+        operation: Operation,
     ) {
         val connected = connection == ConnectionManager.State.READY
         val running = state is FcbDumpManager.State.Collecting || state is FcbDumpManager.State.Saving
+        val otherBusy = operation != Operation.NONE && operation != Operation.DUMP && operation != Operation.CLEAR
 
         // Pending count.
         binding.pendingCount.text = when {
@@ -136,6 +149,7 @@ class DataFragment : Fragment(R.layout.fragment_data) {
             else -> "—"
         }
         val hint = when {
+            otherBusy -> "${operation.label}，请稍候"
             !connected -> "设备未连接"
             pending.clearing -> "眼镜正在后台擦除存储，可能需要几分钟，完成后会自动刷新"
             pending.error != null -> "读取数量失败：${pending.error}"
@@ -143,15 +157,15 @@ class DataFragment : Fragment(R.layout.fragment_data) {
         }
         binding.pendingHint.isVisible = hint != null
         binding.pendingHint.text = hint
-        val usable = connected && !running && !pending.clearing
+        val usable = connected && !running && !pending.clearing && !otherBusy
         binding.refreshCountButton.isEnabled = usable && !pending.loading
         binding.clearDeviceButton.isEnabled = usable
 
         // Start controls vs progress.
         binding.idleGroup.isVisible = !running
         binding.progressGroup.isVisible = running
-        binding.collectButton.isEnabled = connected && !pending.clearing
-        binding.advanceSwitch.isEnabled = connected && !pending.clearing
+        binding.collectButton.isEnabled = usable
+        binding.advanceSwitch.isEnabled = usable
 
         when (state) {
             is FcbDumpManager.State.Collecting -> {

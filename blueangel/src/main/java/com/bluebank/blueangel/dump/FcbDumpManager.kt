@@ -1,5 +1,6 @@
 package com.bluebank.blueangel.dump
 
+import androidx.room.withTransaction
 import com.bluebank.blueangel.ble.ConnectionManager
 import com.bluebank.blueangel.ble.proto.BleProtoClient
 import com.bluebank.blueangel.ble.proto.BleProtoDefs
@@ -7,15 +8,19 @@ import com.bluebank.blueangel.ble.proto.FcbRecord
 import com.bluebank.blueangel.ble.proto.ProtoDisconnectedException
 import com.bluebank.blueangel.ble.proto.ProtoStatusException
 import com.bluebank.blueangel.ble.proto.toHex
+import com.bluebank.blueangel.data.db.AppDatabase
 import com.bluebank.blueangel.data.db.FcbRecordDao
 import com.bluebank.blueangel.data.db.FcbRecordEntity
 import com.bluebank.blueangel.operation.OperationCoordinator
 import com.bluebank.blueangel.operation.OperationCoordinator.Operation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +44,7 @@ import javax.inject.Singleton
 class FcbDumpManager @Inject constructor(
     private val connectionManager: ConnectionManager,
     private val operationCoordinator: OperationCoordinator,
+    private val database: AppDatabase,
     private val dao: FcbRecordDao,
 ) {
 
@@ -152,11 +158,12 @@ class FcbDumpManager @Inject constructor(
             return
         }
 
-        collectJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 countJob?.join()
-                _state.value = State.Collecting(0, null)
-                val total = runCatching { client.getLogCount() }
+                val knownTotal = _pending.value.takeIf { it.error == null && !it.clearing }?.count
+                _state.value = State.Collecting(0, knownTotal)
+                val total = knownTotal ?: runCatching { client.getLogCount() }
                     .onFailure { if (it is CancellationException) throw it }
                     .getOrNull()
                 _state.value = State.Collecting(0, total)
@@ -170,26 +177,28 @@ class FcbDumpManager @Inject constructor(
                     return@launch
                 }
 
-                // Persist before committing: if the commit is lost the records
-                // are simply collected again and de-duplicated.
-                _state.value = State.Saving(result.count)
-                val inserted = save(result.records)
+                // Once all records are verified, finish saving and committing
+                // atomically so a late cancel() cannot leave partial state.
+                withContext(NonCancellable) {
+                    // Persist before committing: if the commit is lost the records
+                    // are simply collected again and de-duplicated.
+                    _state.value = State.Saving(result.count)
+                    val inserted = save(result.records)
 
-                var warning: String? = null
-                try {
-                    client.commitLog(if (advanceCursor) result.count else 0)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Timber.w(t, "LOG_COMMIT failed")
-                    warning = "数据已保存，但设备确认失败（${t.message}），下次会重复获取这些记录"
+                    var warning: String? = null
+                    try {
+                        client.commitLog(if (advanceCursor) result.count else 0)
+                    } catch (t: Throwable) {
+                        Timber.w(t, "LOG_COMMIT failed")
+                        warning = "数据已保存，但设备确认失败（${t.message}），下次会重复获取这些记录"
+                    }
+                    _state.value = State.Done(
+                        received = result.count,
+                        inserted = inserted,
+                        advanced = advanceCursor && warning == null,
+                        warning = warning,
+                    )
                 }
-                _state.value = State.Done(
-                    received = result.count,
-                    inserted = inserted,
-                    advanced = advanceCursor && warning == null,
-                    warning = warning,
-                )
             } catch (e: CancellationException) {
                 _state.value = State.Cancelled
                 throw e
@@ -201,12 +210,17 @@ class FcbDumpManager @Inject constructor(
                 scope.launch { refreshAfterCollect() }
             }
         }
+        collectJob = job
+        job.start()
     }
 
     /**
      * Erase every record stored on the glasses (LOG_CLEAR). Returns once the
      * device has accepted the command; the erase itself takes minutes, during
      * which [pending] reports `clearing` and no transfer can start.
+     *
+     * Runs inside the manager's singleton scope so leaving the screen mid-call
+     * cannot leave Operation.CLEAR or device erase state inconsistent.
      *
      * Throws when the device is not connected, busy, or refuses.
      */
@@ -215,22 +229,24 @@ class FcbDumpManager @Inject constructor(
         if (!operationCoordinator.tryStart(Operation.CLEAR)) {
             throw IllegalStateException("设备正忙：${operationCoordinator.activeOperation.value.label}")
         }
-        try {
-            countJob?.join()
-            client.clearLog()
-        } catch (t: Throwable) {
-            operationCoordinator.finish(Operation.CLEAR)
-            throw t
-        }
-        _pending.value = Pending(clearing = true)
-        _state.value = State.Idle
-        clearJob = scope.launch {
+        scope.async {
             try {
-                _pending.value = awaitClearFinished(client)
-            } finally {
+                countJob?.join()
+                client.clearLog()
+            } catch (t: Throwable) {
                 operationCoordinator.finish(Operation.CLEAR)
+                throw t
             }
-        }
+            _pending.value = Pending(clearing = true)
+            _state.value = State.Idle
+            clearJob = scope.launch {
+                try {
+                    _pending.value = awaitClearFinished(client)
+                } finally {
+                    operationCoordinator.finish(Operation.CLEAR)
+                }
+            }
+        }.await()
     }
 
     /** Poll LOG_COUNT until the device stops answering BUSY. */
@@ -252,7 +268,9 @@ class FcbDumpManager @Inject constructor(
 
     /** Abort the running transfer; the device cursor is not advanced. */
     fun cancel() {
-        collectJob?.cancel()
+        if (_state.value is State.Collecting) {
+            collectJob?.cancel()
+        }
     }
 
     fun dismissResult() {
@@ -269,17 +287,19 @@ class FcbDumpManager @Inject constructor(
         val address = connectionManager.target.value?.address
         val digest = MessageDigest.getInstance("MD5")
         var inserted = 0
-        records.chunked(INSERT_BATCH).forEach { batch ->
-            val entities = batch.map { data ->
-                FcbRecordEntity(
-                    timestamp = FcbRecord(data).timestamp,
-                    data = data,
-                    hash = digest.digest(data).toHex(""),
-                    deviceAddress = address,
-                    collectedAt = now,
-                )
+        database.withTransaction {
+            records.chunked(INSERT_BATCH).forEach { batch ->
+                val entities = batch.map { data ->
+                    FcbRecordEntity(
+                        timestamp = FcbRecord(data).timestamp,
+                        data = data,
+                        hash = digest.digest(data).toHex(""),
+                        deviceAddress = address,
+                        collectedAt = now,
+                    )
+                }
+                inserted += dao.insertAll(entities).count { it != -1L }
             }
-            inserted += dao.insertAll(entities).count { it != -1L }
         }
         inserted
     }
@@ -301,23 +321,25 @@ class FcbDumpManager @Inject constructor(
             writer.write("record_id,timestamp,record_time,type,")
             writer.write(names.joinToString(","))
             writer.write(",payload_hex\r\n")
-            var offset = 0
-            while (true) {
-                val page = dao.page(EXPORT_PAGE, offset)
-                if (page.isEmpty()) break
-                for (entity in page) {
-                    val record = FcbRecord(entity.data)
-                    val fields = record.fields()
-                    writer.write("${FcbRecord.OBJECT_ID},${entity.timestamp},")
-                    writer.write(FcbRecord.formatTimestampUtc(entity.timestamp))
-                    writer.write(",fifo_record,")
-                    writer.write(fields.joinToString(",") { it.second })
-                    // Padded to the 144-byte storage slot, like the PC tool.
-                    val slot = entity.data.copyOf(FcbRecord.SLOT_LENGTH)
-                    writer.write(",${slot.toHex(" ")}\r\n")
-                    rows++
+            database.withTransaction {
+                var offset = 0
+                while (true) {
+                    val page = dao.page(EXPORT_PAGE, offset)
+                    if (page.isEmpty()) break
+                    for (entity in page) {
+                        val record = FcbRecord(entity.data)
+                        val fields = record.fields()
+                        writer.write("${FcbRecord.OBJECT_ID},${entity.timestamp},")
+                        writer.write(FcbRecord.formatTimestampUtc(entity.timestamp))
+                        writer.write(",fifo_record,")
+                        writer.write(fields.joinToString(",") { it.second })
+                        // Padded to the 144-byte storage slot, like the PC tool.
+                        val slot = entity.data.copyOf(FcbRecord.SLOT_LENGTH)
+                        writer.write(",${slot.toHex(" ")}\r\n")
+                        rows++
+                    }
+                    offset += page.size
                 }
-                offset += page.size
             }
         }
         rows

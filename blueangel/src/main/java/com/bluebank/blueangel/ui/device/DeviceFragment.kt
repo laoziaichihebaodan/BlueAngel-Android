@@ -6,6 +6,7 @@ import android.view.View
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle
@@ -55,7 +56,13 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
 
         binding.swipeRefresh.setOnRefreshListener { viewModel.refresh() }
         binding.syncTimeButton.setOnClickListener { viewModel.syncTime() }
-        binding.reconnectButton.setOnClickListener { viewModel.reconnect() }
+        binding.reconnectButton.setOnClickListener {
+            if (viewModel.connectionState.value == ConnectionManager.State.CONNECTING) {
+                viewModel.disconnect()
+            } else {
+                viewModel.reconnect()
+            }
+        }
         binding.changeDeviceButton.setOnClickListener { changeDevice() }
         binding.disconnectButton.setOnClickListener { viewModel.disconnect() }
 
@@ -95,14 +102,17 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                         viewModel.target,
                         viewModel.lastError,
                         viewModel.activeOperation,
-                    ) { state, target, error, operation ->
-                        renderConnection(binding, state, target, error, operation)
+                        viewModel.actionRunning,
+                    ) { state, target, error, operation, actionRunning ->
+                        renderConnection(binding, state, target, error, operation, actionRunning)
                     }.collect {}
                 }
                 launch { viewModel.info.collect { renderInfo(binding, it) } }
                 launch {
-                    viewModel.syncingTime.collect { syncing ->
-                        binding.syncTimeButton.isEnabled = !syncing
+                    combine(viewModel.syncingTime, viewModel.activeOperation) { syncing, op ->
+                        syncing to op
+                    }.collect { (syncing, op) ->
+                        binding.syncTimeButton.isEnabled = !syncing && op == Operation.NONE
                         binding.syncTimeButton.text = if (syncing) "正在同步…" else "同步为手机时间"
                     }
                 }
@@ -133,32 +143,35 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         target: ConnectionManager.Target?,
         error: String?,
         operation: Operation,
+        actionRunning: Boolean,
     ) {
         binding.deviceName.text = target?.name ?: "BlueAngel 眼镜"
         binding.deviceAddress.text = target?.address ?: "尚未选择设备"
 
         val upgrading = operation == Operation.OTA
         val ready = state == ConnectionManager.State.READY
+        val connecting = state == ConnectionManager.State.CONNECTING
         binding.heroStatus.text = when {
             upgrading -> "正在升级固件，数据通道已暂停"
             ready -> "已连接，可以读取信息、获取数据和升级固件"
-            state == ConnectionManager.State.CONNECTING -> "正在连接…"
+            connecting -> "正在连接…"
             error != null -> "未连接 · $error"
             else -> "未连接"
         }
-        binding.disconnectedActions.isVisible =
-            state == ConnectionManager.State.DISCONNECTED && !upgrading
-        binding.reconnectButton.isEnabled = target != null
+        binding.disconnectedActions.isVisible = !ready && !upgrading
+        binding.reconnectButton.text = if (connecting) "取消连接" else "重新连接"
+        binding.reconnectButton.isEnabled = connecting || target != null
         binding.connectedContent.isVisible = ready
-        binding.swipeRefresh.isEnabled = ready
-        // Management commands and disconnect would break a running transfer.
+        // Management commands, refresh and disconnect would break a running transfer.
         val idle = operation == Operation.NONE
+        binding.swipeRefresh.isEnabled = ready && idle
         binding.disconnectButton.isEnabled = idle
+        val actionsEnabled = idle && !actionRunning
         listOf(
             binding.actionSerial, binding.actionMode, binding.actionReboot, binding.actionFactoryReset,
         ).forEach { row ->
-            row.root.isEnabled = idle
-            row.root.alpha = if (idle) 1f else 0.4f
+            row.root.isEnabled = actionsEnabled
+            row.root.alpha = if (actionsEnabled) 1f else 0.4f
         }
     }
 
@@ -167,7 +180,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         val placeholder = if (info.loading) "读取中…" else "—"
 
         binding.rowFirmware.value.text = info.firmwareVersion ?: placeholder
-        binding.rowHardware.value.text = info.hardwareStage?.let { "Stage $it" } ?: placeholder
+        binding.rowHardware.value.text = info.hardwareStage?.let(::hardwareStageName) ?: placeholder
         binding.rowSerial.value.text = when {
             info.serialNumber == null -> placeholder
             info.serialNumber.isEmpty() -> "未写入"
@@ -215,6 +228,16 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         row.value.text = value
     }
 
+    private fun hardwareStageName(stage: Int): String = when (stage) {
+        0 -> "POC"
+        1 -> "P1"
+        2 -> "EVT1"
+        3 -> "EVT2"
+        4 -> "DVT"
+        5 -> "PVT"
+        else -> "Stage $stage"
+    }
+
     private fun modeName(mode: Int): String = when (mode) {
         BleProtoDefs.MODE_NORMAL -> "正常"
         BleProtoDefs.MODE_SHIPPING -> "运输"
@@ -234,6 +257,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     private fun showSerialDialog() {
         val dialogBinding = DialogSerialBinding.inflate(layoutInflater)
         dialogBinding.serialInput.setText(viewModel.info.value.serialNumber.orEmpty())
+        dialogBinding.serialInput.doAfterTextChanged { dialogBinding.serialLayout.error = null }
         val dialog = MaterialAlertDialogBuilder(requireContext())
             .setTitle("写入序列号")
             .setView(dialogBinding.root)
