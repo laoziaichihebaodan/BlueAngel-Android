@@ -48,6 +48,12 @@ class BleProtoClient(
         val isSynced: Boolean get() = BleProtoDefs.isTimeSynced(unixSeconds)
     }
 
+    /** Listener for real-time STREAM_ENABLE sensor records. */
+    interface StreamListener {
+        fun onStreamRecord(objectId: Int, attrId: Int, value: ByteArray, raw: ByteArray)
+        fun onStreamParseError(message: String)
+    }
+
     /**
      * Verified result of one LOG_COLLECT transfer. [records] are 141-byte
      * records with the timestamp converted to Unix seconds. The device cursor
@@ -84,6 +90,7 @@ class BleProtoClient(
 
     @Volatile private var pending: Pending? = null
     @Volatile private var session: CollectSession? = null
+    @Volatile private var streamListener: StreamListener? = null
     @Volatile private var closed = false
     private var reqIdCounter = 0
 
@@ -101,6 +108,11 @@ class BleProtoClient(
     val mtu: Int get() = channel.mtu
 
     val isCollecting: Boolean get() = session != null
+
+    /** Install (or clear) the real-time stream listener. */
+    fun setStreamListener(listener: StreamListener?) {
+        streamListener = listener
+    }
 
     /** Stop processing and fail everything in flight. Safe to call repeatedly. */
     fun close() {
@@ -129,13 +141,27 @@ class BleProtoClient(
     suspend fun getHardwareStage(): Int =
         requestOk(Op.SYS_HWVERSION_GET, minLength = 1).u8(0)
 
-    /** Customer serial number; empty when not provisioned. */
+    /**
+     * Customer serial number; empty when not provisioned.
+     *
+     * Current firmware answers [len:1][value:len] (variable length) and
+     * status NO_DATA when unprovisioned; the older fixed [14][value:14]
+     * response still parses because len=14 and the value is NUL padded.
+     */
     suspend fun getSerialNumber(): String {
-        val data = requestOk(Op.SYS_SERNUM_GET, minLength = 1 + BleProtoDefs.SERIAL_LENGTH)
-        if (data.u8(0) != BleProtoDefs.SERIAL_LENGTH) {
-            throw ProtoDataException("序列号长度字段错误：${data.u8(0)}")
+        val response = request(Op.SYS_SERNUM_GET)
+        if (response.status == Status.NO_DATA) return ""
+        if (!response.isOk) throw ProtoStatusException(Op.SYS_SERNUM_GET, response.status)
+        val data = response.data
+        if (data.isEmpty()) throw ProtoDataException("序列号响应为空")
+        val len = data.u8(0)
+        if (len > BleProtoDefs.SERIAL_LENGTH) {
+            throw ProtoDataException("序列号长度字段错误：$len")
         }
-        val raw = data.copyOfRange(1, 1 + BleProtoDefs.SERIAL_LENGTH)
+        if (data.size < 1 + len) {
+            throw ProtoDataException("序列号响应长度错误：${data.size}")
+        }
+        val raw = data.copyOfRange(1, 1 + len)
         val end = raw.indexOf(0).let { if (it < 0) raw.size else it }
         return String(raw, 0, end, Charsets.UTF_8).trim()
     }
@@ -147,22 +173,35 @@ class BleProtoClient(
 
     suspend fun setDateTime(unixSeconds: Long) {
         val wire = unixSeconds - BleProtoDefs.Y2K_UNIX_OFFSET
-        val maxWire = 0xFFFFFFFFL - BleProtoDefs.Y2K_UNIX_OFFSET
-        require(wire in 1..maxWire) { "时间超出协议可表示范围" }
+        // Current firmware stores Y2K seconds directly in a uint32, so the
+        // whole uint32 range is representable (0xFFFFFFFF is year 2136).
+        require(wire in 0..0xFFFFFFFFL) { "时间超出协议可表示范围" }
         command(Op.SYS_DATETIME_SET, le32(wire))
     }
 
     /**
-     * Provision the customer serial number: 1..16 printable ASCII characters,
-     * sent zero-padded as [16][value:16].
+     * Provision the customer serial number: 1..14 printable ASCII characters,
+     * sent as [len:1][value:len] (no NUL padding). Current firmware only
+     * accepts this command in developer mode and answers INVALID_STATE otherwise.
      */
     suspend fun setSerialNumber(serial: String) {
         require(isValidSerial(serial)) {
             "序列号必须是 1–${BleProtoDefs.SERIAL_LENGTH} 位字母、数字或符号"
         }
-        val value = serial.toByteArray(Charsets.US_ASCII).copyOf(BleProtoDefs.SERIAL_LENGTH)
-        command(Op.SYS_SERNUM_SET, byteArrayOf(BleProtoDefs.SERIAL_LENGTH.toByte()) + value)
+        val value = serial.toByteArray(Charsets.US_ASCII)
+        command(Op.SYS_SERNUM_SET, byteArrayOf(value.size.toByte()) + value)
     }
+
+    /** SYS_STATUS_GET bitfield (see [BleProtoDefs.SysStatus]). */
+    suspend fun getSysStatus(): Long =
+        requestOk(Op.SYS_STATUS_GET, minLength = 4).u32(0)
+
+    /**
+     * SYS_LASTERR_GET: newest alarm id, read-and-clear on the device.
+     * 0 means "none pending" (the device also uses 0 for low battery).
+     */
+    suspend fun getLastError(): Int =
+        requestOk(Op.SYS_LASTERR_GET, minLength = 4).u32(0).toInt()
 
     /**
      * Switch the operating mode. [BleProtoDefs.MODE_SHIPPING] powers the
@@ -179,6 +218,19 @@ class BleProtoClient(
     suspend fun reset(factory: Boolean = false) {
         val type = if (factory) BleProtoDefs.RESET_FACTORY else BleProtoDefs.RESET_REBOOT
         command(Op.SYS_RESET, byteArrayOf(type.toByte()) + BleProtoDefs.SAFETY_KEY)
+    }
+
+    /**
+     * Enable or disable one real-time sensor stream (STREAM_ENABLE 0x17).
+     * The device allows a single stream at a time and answers BUSY while a
+     * LOG_* transaction is running.
+     */
+    suspend fun setStreamEnable(objectId: Int, attrId: Int, enable: Boolean) {
+        val state = if (enable) BleProtoDefs.STREAM_STATE_ENABLE else BleProtoDefs.STREAM_STATE_DISABLE
+        command(
+            Op.STREAM_ENABLE,
+            byteArrayOf(objectId.toByte(), attrId.toByte(), state.toByte()),
+        )
     }
 
     // ---------------------------------------------------------------------
@@ -398,6 +450,12 @@ class BleProtoClient(
     }
 
     private fun onStreamChunk(chunk: ByteArray) {
+        // Real-time sensor stream chunks use stream_id=0x01 and are independent
+        // of any LOG_COLLECT session.
+        if (chunk.isNotEmpty() && chunk.u8(0) == BleProtoDefs.STREAM_SENSOR) {
+            parseSensorChunk(chunk)
+            return
+        }
         val current = session ?: return
         if (current.failed) return
         try {
@@ -407,6 +465,33 @@ class BleProtoClient(
         } catch (e: ProtoDataException) {
             current.failed = true
             current.signals.trySend(Signal.Failure(e))
+        }
+    }
+
+    /**
+     * Sensor chunk: [stream_id=0x01][object][attr][len][value]... One whole
+     * record per notify; still looped to tolerate multiple records.
+     */
+    private fun parseSensorChunk(chunk: ByteArray) {
+        val listener = streamListener ?: return
+        var offset = 1
+        while (offset < chunk.size) {
+            val remain = chunk.size - offset
+            if (remain < 3) {
+                listener.onStreamParseError("实时流记录头不完整：剩余 $remain 字节")
+                return
+            }
+            val objectId = chunk.u8(offset)
+            val attrId = chunk.u8(offset + 1)
+            val len = chunk.u8(offset + 2)
+            if (remain - 3 < len) {
+                listener.onStreamParseError("实时流记录被截断：需要 ${len + 3}，剩余 $remain")
+                return
+            }
+            val value = chunk.copyOfRange(offset + 3, offset + 3 + len)
+            val raw = chunk.copyOfRange(offset, offset + 3 + len)
+            listener.onStreamRecord(objectId, attrId, value, raw)
+            offset += 3 + len
         }
     }
 
@@ -476,7 +561,7 @@ class BleProtoClient(
         const val CANCEL_TIMEOUT_MS = 3_000L
         const val CLEAR_TIMEOUT_MS = 5_000L
 
-        /** Printable ASCII without spaces, at most 16 characters. */
+        /** Printable ASCII without spaces, at most 14 characters. */
         fun isValidSerial(serial: String): Boolean =
             serial.length in 1..BleProtoDefs.SERIAL_LENGTH && serial.all { it.code in 0x21..0x7E }
     }

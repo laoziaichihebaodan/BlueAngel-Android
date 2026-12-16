@@ -93,7 +93,8 @@ class FcbRecordTest {
         // 5 header + 10 IMU + 2 * (4 + 14) SLS + 5 UV, as in FcbRecordCodec::allFieldNames().
         assertEquals(56, fields.size)
         assertEquals("object_id", fields.first().first)
-        assertEquals("sls1_f1_raw" to "1000", fields[19])
+        assertEquals("sls1_z_raw" to "1000", fields[19])
+        assertEquals("sls1_f1_raw" to "1009", fields[28])
         assertEquals("sls2_fd_raw" to "2013", fields[50])
         assertEquals("uv_tint_ms" to "64", fields.last())
     }
@@ -127,5 +128,7 @@ class FcbRecordTest {
     fun wireTimeConversionMirrorsPcTool() {
         assertEquals(631_152_000L + 946_684_800L, BleProtoDefs.wireToUnix(631_152_000L))
         assertEquals(12_345L, BleProtoDefs.wireToUnix(12_345L))
+        // Already-Unix timestamps (older FCB records) pass through unchanged.
+        assertEquals(1_795_392_000L, BleProtoDefs.wireToUnix(1_795_392_000L))
     }
 }

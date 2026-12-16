@@ -123,11 +123,11 @@ class FcbRecord(val data: ByteArray) {
 
         /**
          * Firmware sls_app_fill_fifo_sls_value() stores ch[i].id = i in this
-         * order. Keep in sync with the device / PC tool.
+         * order. Keep in sync with the device / PC tool FcbRecordCodec.
          */
         val CHANNEL_NAMES = listOf(
-            "f1", "f2", "z", "f3", "f4", "y", "f5", "xl",
-            "f6", "f7", "f8", "nir", "vis", "fd",
+            "z", "y", "xl", "nir", "vis", "f2", "f3", "f4",
+            "f6", "f1", "f7", "f8", "f5", "fd",
         )
 
         /** Same text as the PC tool: UTC time, or uptime when the clock was never set. */

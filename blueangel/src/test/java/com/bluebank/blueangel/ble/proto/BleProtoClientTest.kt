@@ -38,6 +38,8 @@ class BleProtoClientTest {
         var silentAfterAck = false
         var committed: Long? = null
         var clearing = false
+        var sysStatus = 0L
+        var lastError = 0
 
         fun indicate(opcode: Int, reqId: Int, status: Int, data: ByteArray = ByteArray(0)) {
             incoming.trySend(
@@ -55,12 +57,18 @@ class BleProtoClientTest {
                 Op.SYS_FWVERSION_GET -> indicate(opcode, reqId, Status.OK, byteArrayOf(1, 2, 0x2C, 0x01))
                 Op.SYS_HWVERSION_GET -> indicate(opcode, reqId, Status.OK, byteArrayOf(2, 0))
                 Op.SYS_SERNUM_GET -> {
-                    val value = "SN12345".toByteArray().copyOf(16)
-                    indicate(opcode, reqId, Status.OK, byteArrayOf(16) + value)
+                    val value = "SN12345".toByteArray()
+                    indicate(
+                        opcode, reqId, Status.OK,
+                        byteArrayOf(value.size.toByte()) + value,
+                    )
                 }
+                Op.SYS_STATUS_GET -> indicate(opcode, reqId, Status.OK, le32(sysStatus))
+                Op.SYS_LASTERR_GET -> indicate(opcode, reqId, Status.OK, le32(lastError.toLong()))
                 Op.SYS_DATETIME_GET -> indicate(opcode, reqId, Status.OK, le32(WIRE_TIME))
                 Op.SYS_DATETIME_SET, Op.SYS_RESET -> indicate(opcode, reqId, Status.OK)
                 Op.SYS_SERNUM_SET, Op.SYS_MODE_SET -> indicate(opcode, reqId, Status.OK)
+                Op.STREAM_ENABLE -> indicate(opcode, reqId, Status.OK)
                 Op.LOG_CLEAR -> indicate(opcode, reqId, if (clearing) Status.BUSY else Status.OK)
                 Op.SYS_MODE_GET -> indicate(opcode, reqId, Status.NOT_IMPLEMENTED)
                 Op.LOG_COUNT -> indicate(opcode, reqId, Status.OK, le32(records.size.toLong()))
@@ -141,12 +149,12 @@ class BleProtoClientTest {
         client.reset(factory = true)
         client.clearLog()
 
-        // SYS_SERNUM_SET: [16][value zero-padded to 16].
+        // SYS_SERNUM_SET: [len][value:len], no NUL padding.
         val serial = device.writes[0]
         assertEquals(Op.SYS_SERNUM_SET, serial.u8(0))
-        assertEquals(2 + 17, serial.size)
-        assertEquals(16, serial.u8(2))
-        assertArrayEquals("AB-12".toByteArray().copyOf(16), serial.copyOfRange(3, 19))
+        assertEquals(2 + 1 + 5, serial.size)
+        assertEquals(5, serial.u8(2))
+        assertArrayEquals("AB-12".toByteArray(), serial.copyOfRange(3, 8))
 
         val mode = device.writes[1]
         assertEquals(Op.SYS_MODE_SET, mode.u8(0))
@@ -166,7 +174,7 @@ class BleProtoClientTest {
     fun invalidSerialIsRejectedLocally() = run {
         val device = FakeDevice()
         val client = BleProtoClient(device, scope)
-        for (bad in listOf("", "12345678901234567", "AB 12", "序列号")) {
+        for (bad in listOf("", "123456789012345", "AB 12", "序列号")) {
             try {
                 client.setSerialNumber(bad)
                 fail("expected IllegalArgumentException for '$bad'")
@@ -303,15 +311,64 @@ class BleProtoClientTest {
     }
 
     @Test
-    fun setDateTimeRejectsOverflowBeyondUnixUint32() = run {
+    fun setDateTimeRejectsValuesOutsideY2kUint32() = run {
         val device = FakeDevice()
         val client = BleProtoClient(device, scope)
-        try {
-            client.setDateTime(0x1_0000_0000L)
-            fail("expected IllegalArgumentException")
-        } catch (_: IllegalArgumentException) {
+        for (bad in listOf(
+            BleProtoDefs.Y2K_UNIX_OFFSET - 1,
+            BleProtoDefs.Y2K_UNIX_OFFSET + 0x1_0000_0000L,
+        )) {
+            try {
+                client.setDateTime(bad)
+                fail("expected IllegalArgumentException for $bad")
+            } catch (_: IllegalArgumentException) {
+            }
         }
         assertTrue(device.writes.isEmpty())
+
+        // The whole Y2K uint32 range is valid with the new firmware.
+        client.setDateTime(BleProtoDefs.Y2K_UNIX_OFFSET + 0x1_0000_0000L - 1)
+        assertEquals(1, device.writes.size)
+    }
+
+    @Test
+    fun streamEnableFrameAndSensorChunksAreRoutedToListener() = run {
+        val device = FakeDevice()
+        val client = BleProtoClient(device, scope)
+        val records = mutableListOf<Triple<Int, Int, ByteArray>>()
+        val errors = mutableListOf<String>()
+        client.setStreamListener(object : BleProtoClient.StreamListener {
+            override fun onStreamRecord(objectId: Int, attrId: Int, value: ByteArray, raw: ByteArray) {
+                records += Triple(objectId, attrId, value)
+            }
+            override fun onStreamParseError(message: String) {
+                errors += message
+            }
+        })
+
+        client.setStreamEnable(0x0D, 0x03, true)
+        val enable = device.writes.last()
+        assertEquals(Op.STREAM_ENABLE, enable.u8(0))
+        assertArrayEquals(byteArrayOf(0x0D, 0x03, 0x01), enable.copyOfRange(2, 5))
+
+        client.setStreamEnable(0x0D, 0x03, false)
+        val disable = device.writes.last()
+        assertArrayEquals(byteArrayOf(0x0D, 0x03, 0x00), disable.copyOfRange(2, 5))
+
+        // Sensor chunk: [stream_id=0x01][object][attr][len][value].
+        val value = ByteArray(11).also { it[0] = 0x42 }
+        val chunk = byteArrayOf(0x01, 0x0F, 0x02, 11) + value
+        device.incoming.trySend(ProtoEvent.Stream(chunk))
+        // Truncated chunk reports a parse error instead of crashing.
+        device.incoming.trySend(ProtoEvent.Stream(byteArrayOf(0x01, 0x0F, 0x02, 11, 0x00)))
+        // A following normal command proves the loop is still alive.
+        client.getFirmwareVersion()
+
+        assertEquals(1, records.size)
+        assertEquals(0x0F, records[0].first)
+        assertEquals(0x02, records[0].second)
+        assertArrayEquals(value, records[0].third)
+        assertEquals(1, errors.size)
     }
 
     @Test
@@ -342,6 +399,88 @@ class BleProtoClientTest {
             assertEquals(Status.DEVICE_ERROR, e.status)
         }
         assertEquals(0L, device.committed)
+    }
+
+    @Test
+    fun serialNumberHandlesVariableLengthAndNoData() = run {
+        val device = FakeDevice()
+        val client = BleProtoClient(device, scope)
+        assertEquals("SN12345", client.getSerialNumber())
+
+        // Older firmware style fixed [14][value:14] with NUL padding still parses.
+        val legacy = object : ProtoChannel {
+            override val incoming = Channel<ProtoEvent>(Channel.UNLIMITED)
+            override val mtu = 498
+            override suspend fun writeControlPoint(frame: ByteArray) {
+                val op = frame.u8(0)
+                val req = frame.u8(1)
+                val value = "AB-12".toByteArray().copyOf(BleProtoDefs.SERIAL_LENGTH)
+                incoming.trySend(
+                    ProtoEvent.ControlPoint(
+                        byteArrayOf(
+                            op.toByte(), req.toByte(), Status.OK.toByte(),
+                            BleProtoDefs.SERIAL_LENGTH.toByte(),
+                        ) + value
+                    )
+                )
+            }
+        }
+        assertEquals("AB-12", BleProtoClient(legacy, scope).getSerialNumber())
+
+        // NO_DATA means not provisioned -> empty string, not an error.
+        val noData = object : ProtoChannel {
+            override val incoming = Channel<ProtoEvent>(Channel.UNLIMITED)
+            override val mtu = 498
+            override suspend fun writeControlPoint(frame: ByteArray) {
+                val op = frame.u8(0)
+                val req = frame.u8(1)
+                incoming.trySend(
+                    ProtoEvent.ControlPoint(
+                        byteArrayOf(op.toByte(), req.toByte(), Status.NO_DATA.toByte(), 0, 0)
+                    )
+                )
+            }
+        }
+        assertEquals("", BleProtoClient(noData, scope).getSerialNumber())
+    }
+
+    @Test
+    fun sysStatusAndLastErrorDecodeUint32() = run {
+        val device = FakeDevice().apply {
+            sysStatus = BleProtoDefs.SysStatus.RTC or BleProtoDefs.SysStatus.I2C_DEV
+            lastError = 7
+        }
+        val client = BleProtoClient(device, scope)
+        assertEquals(
+            BleProtoDefs.SysStatus.RTC or BleProtoDefs.SysStatus.I2C_DEV,
+            client.getSysStatus(),
+        )
+        assertEquals(7, client.getLastError())
+        assertEquals(Op.SYS_STATUS_GET, device.writes[0].u8(0))
+        assertEquals(Op.SYS_LASTERR_GET, device.writes[1].u8(0))
+    }
+
+    @Test
+    fun serialNumberIsRejectedByOldFirmwareInvalidState() = run {
+        val device = object : ProtoChannel {
+            override val incoming = Channel<ProtoEvent>(Channel.UNLIMITED)
+            override val mtu = 498
+            override suspend fun writeControlPoint(frame: ByteArray) {
+                val op = frame.u8(0)
+                val req = frame.u8(1)
+                incoming.trySend(
+                    ProtoEvent.ControlPoint(
+                        byteArrayOf(op.toByte(), req.toByte(), Status.INVALID_STATE.toByte())
+                    )
+                )
+            }
+        }
+        try {
+            BleProtoClient(device, scope).setSerialNumber("AB-12")
+            fail("expected ProtoStatusException")
+        } catch (e: ProtoStatusException) {
+            assertEquals(Status.INVALID_STATE, e.status)
+        }
     }
 
     companion object {

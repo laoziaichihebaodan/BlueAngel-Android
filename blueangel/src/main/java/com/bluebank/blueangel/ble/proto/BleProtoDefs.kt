@@ -28,12 +28,15 @@ object BleProtoDefs {
         const val SYS_SERNUM_GET = 0x05
         const val SYS_DATETIME_SET = 0x06
         const val SYS_DATETIME_GET = 0x07
+        const val SYS_STATUS_GET = 0x08
         const val SYS_MODE_SET = 0x09
         const val SYS_MODE_GET = 0x0A
+        const val SYS_LASTERR_GET = 0x0B
         const val LOG_COLLECT = 0x13
         const val LOG_COMMIT = 0x14
         const val LOG_CLEAR = 0x15
         const val LOG_COUNT = 0x16
+        const val STREAM_ENABLE = 0x17
 
         fun name(opcode: Int): String = when (opcode) {
             SYS_RESET -> "SYS_RESET"
@@ -44,12 +47,15 @@ object BleProtoDefs {
             SYS_SERNUM_GET -> "SYS_SERNUM_GET"
             SYS_DATETIME_SET -> "SYS_DATETIME_SET"
             SYS_DATETIME_GET -> "SYS_DATETIME_GET"
+            SYS_STATUS_GET -> "SYS_STATUS_GET"
             SYS_MODE_SET -> "SYS_MODE_SET"
             SYS_MODE_GET -> "SYS_MODE_GET"
+            SYS_LASTERR_GET -> "SYS_LASTERR_GET"
             LOG_COLLECT -> "LOG_COLLECT"
             LOG_COMMIT -> "LOG_COMMIT"
             LOG_CLEAR -> "LOG_CLEAR"
             LOG_COUNT -> "LOG_COUNT"
+            STREAM_ENABLE -> "STREAM_ENABLE"
             else -> "OPCODE_0x%02X".format(opcode)
         }
     }
@@ -96,12 +102,48 @@ object BleProtoDefs {
     const val MODE_SHIPPING = 0x01
     const val MODE_DEVELOPER = 0xFF
 
+    /** SYS_STATUS_GET bit masks (firmware ble_proto_defs.h). */
+    object SysStatus {
+        const val RTC = 1L shl 0
+        const val WDR_EN = 1L shl 1
+        const val MEMFULL = 1L shl 2
+        const val STREAM_EN = 1L shl 3
+        const val I2C_DEV = 1L shl 4
+        const val SPI_DEV = 1L shl 5
+    }
+
     /** Safety key required by SYS_RESET / LOG_CLEAR. */
     val SAFETY_KEY = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte())
 
+    /** Data Stream chunk stream_id values. */
     const val STREAM_FIFO_LOG = 0x00
+    const val STREAM_SENSOR = 0x01
 
-    const val SERIAL_LENGTH = 16
+    /** STREAM_ENABLE state argument. */
+    const val STREAM_STATE_DISABLE = 0x00
+    const val STREAM_STATE_ENABLE = 0x01
+
+    /** STREAM_ENABLE object ids (firmware ble_proto_stream.c). */
+    object StreamObj {
+        const val CAP = 0x0B
+        const val UV = 0x0C
+        const val SLS1 = 0x0D
+        const val SLS2 = 0x0E
+        const val ACC = 0x0F
+        const val GYR = 0x10
+    }
+
+    /** STREAM_ENABLE attr ids. */
+    object StreamAttr {
+        const val CAP_RAW = 0x06
+        const val ACC_RAW = 0x02
+        const val GYR_RAW = 0x02
+        const val SLS_RAW = 0x03
+        const val UV_RAW = 0x03
+    }
+
+    /** Customer serial number length (BLE_PROTO_SYS_SERNUM_LEN). */
+    const val SERIAL_LENGTH = 14
 
     /** Control Point response header: [opcode][req_id][status]. */
     const val CP_HEADER_LENGTH = 3
@@ -129,8 +171,17 @@ object BleProtoDefs {
     /** Unix timestamps below this (2020-01-01) mean the device clock was never set. */
     const val UNIX_THRESHOLD_2020 = 1_577_836_800L
 
-    fun wireToUnix(wireSeconds: Long): Long =
-        if (wireSeconds >= Y2K_THRESHOLD_2020) wireSeconds + Y2K_UNIX_OFFSET else wireSeconds
+    /**
+     * Device timestamps may be Y2K epoch (current firmware and BLE wire) or
+     * Unix epoch (older FCB records). Values below 2020 in either epoch are
+     * uncalibrated uptime seconds and are returned unchanged. Mirrors PC tool
+     * `BleProto::toUnixTimestamp`.
+     */
+    fun wireToUnix(wireSeconds: Long): Long = when {
+        wireSeconds >= UNIX_THRESHOLD_2020 -> wireSeconds
+        wireSeconds >= Y2K_THRESHOLD_2020 -> wireSeconds + Y2K_UNIX_OFFSET
+        else -> wireSeconds
+    }
 
     fun isTimeSynced(unixSeconds: Long): Boolean = unixSeconds >= UNIX_THRESHOLD_2020
 }

@@ -40,6 +40,20 @@
         <item name="cornerSize">20dp</item>
     </style>
 
+    <style name="ShapeAppearance.BlueAngel.Pill" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">100dp</item>
+    </style>
+
+    <style name="ShapeAppearance.BlueAngel.Selector" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">16dp</item>
+    </style>
+
+    <style name="TextAppearance.BlueAngel.Tab" parent="TextAppearance.Material3.TitleSmall">
+        <item name="android:textStyle">bold</item>
+    </style>
+
     <style name="TextAppearance.BlueAngel.Section" parent="TextAppearance.Material3.TitleSmall">
         <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
     </style>

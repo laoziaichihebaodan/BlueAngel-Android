@@ -21,6 +21,7 @@ import com.bluebank.blueangel.databinding.FragmentDeviceBinding
 import com.bluebank.blueangel.databinding.ViewInfoRowBinding
 import com.bluebank.blueangel.device.DeviceInfoRepository.Clock
 import com.bluebank.blueangel.device.DeviceInfoRepository.DeviceInfo
+import com.bluebank.blueangel.device.DeviceInfoRepository.SystemStatus
 import com.bluebank.blueangel.operation.OperationCoordinator.Operation
 import com.bluebank.blueangel.ui.Formats
 import com.bluebank.blueangel.ui.Tone
@@ -54,6 +55,22 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         binding.rowMode.label.text = "工作模式"
         binding.rowMtu.label.text = "MTU"
 
+        binding.sysRtcLabel.text = "设备时间"
+        binding.sysWatchdogLabel.text = "看门狗"
+        binding.sysStorageLabel.text = "外部存储"
+        binding.sysStreamLabel.text = "传输状态"
+        binding.sysI2cLabel.text = "I2C 设备"
+        binding.sysSpiLabel.text = "SPI 设备"
+        binding.sysLastErrorLabel.text = "最近错误"
+        binding.sysStatusRefreshButton.setOnClickListener { viewModel.refreshStatus() }
+        binding.sysLastErrorButton.setOnClickListener {
+            confirm(
+                "读取最近错误？",
+                "读取后设备端会清除该错误记录，清除后无法再次查询。",
+                "读取",
+            ) { viewModel.readLastError() }
+        }
+
         binding.swipeRefresh.setOnRefreshListener { viewModel.refresh() }
         binding.syncTimeButton.setOnClickListener { viewModel.syncTime() }
         binding.reconnectButton.setOnClickListener {
@@ -67,7 +84,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         binding.disconnectButton.setOnClickListener { viewModel.disconnect() }
 
         binding.actionSerial.title.text = "写入序列号"
-        binding.actionSerial.subtitle.text = "设置眼镜的客户序列号"
+        binding.actionSerial.subtitle.text = "设置眼镜的客户序列号（需开发者模式）"
         binding.actionSerial.root.setOnClickListener { showSerialDialog() }
         binding.actionMode.title.text = "切换工作模式"
         binding.actionMode.subtitle.text = "正常 / 开发者 / 运输（关机）"
@@ -83,12 +100,12 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         binding.actionFactoryReset.title.setTextColor(
             ContextCompat.getColor(requireContext(), R.color.ba_error)
         )
-        binding.actionFactoryReset.subtitle.text = "清除眼镜上的设置和计数数据并重启"
+        binding.actionFactoryReset.subtitle.text = "清除设置、计数数据和 FCB 记录并重启"
         binding.actionFactoryReset.root.setOnClickListener {
             confirm(
                 "恢复出厂设置？",
-                "眼镜上的用户设置、开发者设置和计数数据会被清除，然后设备重启。此操作无法撤销。" +
-                    "存储的记录不受影响，如需清除请在“数据”页清空眼镜存储。",
+                "眼镜上的用户设置、开发者设置、计数数据以及 FCB 记录都会被清除，然后设备重启。" +
+                    "擦除 FCB 记录可能需要几分钟，期间设备会拒绝其他命令。序列号不受影响，此操作无法撤销。",
                 "恢复出厂",
             ) { viewModel.factoryReset() }
         }
@@ -108,6 +125,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                     }.collect {}
                 }
                 launch { viewModel.info.collect { renderInfo(binding, it) } }
+                launch { viewModel.sysStatus.collect { renderSystemStatus(binding, it) } }
                 launch {
                     combine(viewModel.syncingTime, viewModel.activeOperation) { syncing, op ->
                         syncing to op
@@ -149,10 +167,13 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
         binding.deviceAddress.text = target?.address ?: "尚未选择设备"
 
         val upgrading = operation == Operation.OTA
+        val factoryResetting = operation == Operation.FACTORY
         val ready = state == ConnectionManager.State.READY
         val connecting = state == ConnectionManager.State.CONNECTING
         binding.heroStatus.text = when {
             upgrading -> "正在升级固件，数据通道已暂停"
+            factoryResetting -> "正在恢复出厂设置：设备正在擦除 FCB 数据，可能需要几分钟，完成后会自动重启"
+            operation == Operation.LIVE -> "实时数据流正在运行，设备操作暂不可用；请先在「数据 · 实时数据」停止"
             ready -> "已连接，可以读取信息、获取数据和升级固件"
             connecting -> "正在连接…"
             error != null -> "未连接 · $error"
@@ -173,6 +194,113 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
             row.root.isEnabled = actionsEnabled
             row.root.alpha = if (actionsEnabled) 1f else 0.4f
         }
+        val statusEnabled = ready && idle && !actionRunning
+        binding.sysStatusRefreshButton.isEnabled = statusEnabled
+        binding.sysLastErrorButton.isEnabled = statusEnabled
+        binding.sysStatusRefreshButton.alpha = if (statusEnabled) 1f else 0.4f
+        binding.sysLastErrorButton.alpha = if (statusEnabled) 1f else 0.4f
+    }
+
+    private fun renderSystemStatus(binding: FragmentDeviceBinding, status: SystemStatus) {
+        val bits = status.status
+        val placeholder = if (status.statusLoading) "读取中…" else "—"
+        if (bits == null) {
+            listOf(
+                binding.sysRtcValue, binding.sysWatchdogValue, binding.sysStorageValue,
+                binding.sysStreamValue, binding.sysI2cValue, binding.sysSpiValue,
+            ).forEach { view ->
+                view.text = placeholder
+                view.applyTone(Tone.OFF)
+            }
+        } else {
+            setStatusValue(
+                binding.sysRtcValue,
+                if (bits and BleProtoDefs.SysStatus.RTC != 0L) "已同步" else "未同步",
+                if (bits and BleProtoDefs.SysStatus.RTC != 0L) Tone.OK else Tone.WARN,
+            )
+            setStatusValue(
+                binding.sysWatchdogValue,
+                if (bits and BleProtoDefs.SysStatus.WDR_EN != 0L) "运行中" else "未启用",
+                if (bits and BleProtoDefs.SysStatus.WDR_EN != 0L) Tone.OK else Tone.OFF,
+            )
+            setStatusValue(
+                binding.sysStorageValue,
+                if (bits and BleProtoDefs.SysStatus.MEMFULL != 0L) "已满/不可用" else "正常",
+                if (bits and BleProtoDefs.SysStatus.MEMFULL != 0L) Tone.ERROR else Tone.OK,
+            )
+            setStatusValue(
+                binding.sysStreamValue,
+                if (bits and BleProtoDefs.SysStatus.STREAM_EN != 0L) "采集/传输中" else "空闲",
+                if (bits and BleProtoDefs.SysStatus.STREAM_EN != 0L) Tone.WARN else Tone.OFF,
+            )
+            setStatusValue(
+                binding.sysI2cValue,
+                if (bits and BleProtoDefs.SysStatus.I2C_DEV != 0L) "正常" else "异常",
+                if (bits and BleProtoDefs.SysStatus.I2C_DEV != 0L) Tone.OK else Tone.ERROR,
+            )
+            setStatusValue(
+                binding.sysSpiValue,
+                if (bits and BleProtoDefs.SysStatus.SPI_DEV != 0L) "正常" else "异常",
+                if (bits and BleProtoDefs.SysStatus.SPI_DEV != 0L) Tone.OK else Tone.ERROR,
+            )
+        }
+        binding.sysStatusHint.isVisible = status.statusError != null
+        binding.sysStatusHint.text = status.statusError?.let { "读取系统状态失败：$it" }
+
+        val lastErrorText: String
+        val lastErrorTone: Tone
+        when {
+            status.lastErrorLoading -> {
+                lastErrorText = "读取中…"
+                lastErrorTone = Tone.OFF
+            }
+            status.lastErrorError != null -> {
+                lastErrorText = "读取失败：${status.lastErrorError}"
+                lastErrorTone = Tone.WARN
+            }
+            status.lastError == null -> {
+                lastErrorText = "—"
+                lastErrorTone = Tone.OFF
+            }
+            status.lastError == 0 -> {
+                lastErrorText = "无"
+                lastErrorTone = Tone.OFF
+            }
+            else -> {
+                lastErrorText = "${alarmName(status.lastError)}（ID ${status.lastError}）"
+                lastErrorTone = Tone.WARN
+            }
+        }
+        setStatusValue(binding.sysLastErrorValue, lastErrorText, lastErrorTone)
+    }
+
+    private fun setStatusValue(view: android.widget.TextView, text: String, tone: Tone) {
+        view.text = text
+        view.applyTone(tone)
+    }
+
+    private fun alarmName(id: Int): String = when (id) {
+        0 -> "低电量"
+        1 -> "电量严重不足"
+        2 -> "充电故障"
+        3 -> "CAP 传感器故障"
+        4 -> "SLS 传感器故障"
+        5 -> "UV 传感器故障"
+        6 -> "IMU 传感器故障"
+        7 -> "存储已满"
+        8 -> "OTA 升级失败"
+        9 -> "BLE 同步超时"
+        10 -> "FCB 初始化故障"
+        11 -> "看门狗复位"
+        12 -> "系统异常复位"
+        13 -> "电池欠压"
+        14 -> "电池放电过流"
+        15 -> "电池充电过流"
+        16 -> "电池温度过低"
+        17 -> "电池温度过高"
+        18 -> "CAP 传感器校准故障"
+        19 -> "CAP 传感器运行故障"
+        else -> "未知错误"
     }
 
     private fun renderInfo(binding: FragmentDeviceBinding, info: DeviceInfo) {
@@ -255,6 +383,15 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
     }
 
     private fun showSerialDialog() {
+        val mode = viewModel.info.value.mode
+        if (mode != null && mode != BleProtoDefs.MODE_DEVELOPER) {
+            Snackbar.make(
+                requireView(),
+                "写入序列号需要先切换到开发者模式",
+                Snackbar.LENGTH_SHORT,
+            ).show()
+            return
+        }
         val dialogBinding = DialogSerialBinding.inflate(layoutInflater)
         dialogBinding.serialInput.setText(viewModel.info.value.serialNumber.orEmpty())
         dialogBinding.serialInput.doAfterTextChanged { dialogBinding.serialLayout.error = null }
@@ -271,7 +408,7 @@ class DeviceFragment : Fragment(R.layout.fragment_device) {
                 viewModel.writeSerialNumber(serial)
                 dialog.dismiss()
             } else {
-                dialogBinding.serialLayout.error = "请输入 1–16 位字母、数字或符号，不含空格和中文"
+                dialogBinding.serialLayout.error = "请输入 1–14 位字母、数字或符号，不含空格和中文"
             }
         }
     }

@@ -6,6 +6,8 @@ import com.bluebank.blueangel.ble.proto.BleProtoClient
 import com.bluebank.blueangel.ble.proto.BleProtoDefs
 import com.bluebank.blueangel.ble.proto.ProtoDisconnectedException
 import com.bluebank.blueangel.ble.proto.ProtoStatusException
+import com.bluebank.blueangel.operation.OperationCoordinator
+import com.bluebank.blueangel.operation.OperationCoordinator.Operation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +31,7 @@ import javax.inject.Singleton
 @Singleton
 class DeviceInfoRepository @Inject constructor(
     private val connectionManager: ConnectionManager,
+    private val operationCoordinator: OperationCoordinator,
 ) {
 
     /**
@@ -60,6 +63,17 @@ class DeviceInfoRepository @Inject constructor(
         val error: String? = null,
     )
 
+    /** SYS_STATUS_GET bitfield and SYS_LASTERR_GET result with their load state. */
+    data class SystemStatus(
+        val status: Long? = null,
+        val statusLoading: Boolean = false,
+        val statusError: String? = null,
+        /** Newest alarm id; the device clears it after reading. */
+        val lastError: Int? = null,
+        val lastErrorLoading: Boolean = false,
+        val lastErrorError: String? = null,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val refreshMutex = Mutex()
     private var refreshJob: Job? = null
@@ -67,12 +81,19 @@ class DeviceInfoRepository @Inject constructor(
     private val _info = MutableStateFlow(DeviceInfo())
     val info: StateFlow<DeviceInfo> = _info
 
+    private val _sysStatus = MutableStateFlow(SystemStatus())
+    val sysStatus: StateFlow<SystemStatus> = _sysStatus
+
     init {
         scope.launch {
             connectionManager.clientFlow.collect { client ->
                 refreshJob?.cancel()
                 if (client == null) {
+                    // The link dropped after a factory reset (device rebooted):
+                    // the device-side erase is over and commands are accepted again.
+                    operationCoordinator.finish(Operation.FACTORY)
                     _info.value = DeviceInfo()
+                    _sysStatus.value = SystemStatus()
                 } else {
                     refreshJob = launch { refresh() }
                 }
@@ -102,6 +123,7 @@ class DeviceInfoRepository @Inject constructor(
                 updateIfCurrent(client) { it.copy(clock = v) }
             }
             readMode(client)
+            readStatus(client)
             updateIfCurrent(client) { it.copy(mtu = client.mtu) }
         } finally {
             updateIfCurrent(client) {
@@ -121,12 +143,80 @@ class DeviceInfoRepository @Inject constructor(
         }
     }
 
+    private fun updateStatusIfCurrent(
+        client: BleProtoClient,
+        transform: (SystemStatus) -> SystemStatus,
+    ) {
+        if (connectionManager.client === client) {
+            _sysStatus.update(transform)
+        }
+    }
+
+    /** Read SYS_STATUS_GET on demand (refresh button). */
+    suspend fun readStatus() {
+        val client = connectionManager.client ?: return
+        readStatus(client)
+    }
+
+    /** Read SYS_LASTERR_GET. The device clears the stored error on read. */
+    suspend fun readLastError() {
+        val client = connectionManager.client
+        if (client == null) {
+            _sysStatus.update { it.copy(lastErrorError = "设备未连接", lastErrorLoading = false) }
+            return
+        }
+        _sysStatus.update { it.copy(lastErrorLoading = true, lastErrorError = null) }
+        try {
+            val id = client.getLastError()
+            updateStatusIfCurrent(client) {
+                it.copy(lastError = id, lastErrorLoading = false, lastErrorError = null)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Timber.w(t, "SYS_LASTERR_GET failed")
+            updateStatusIfCurrent(client) {
+                it.copy(lastErrorLoading = false, lastErrorError = t.message ?: "读取失败")
+            }
+        }
+    }
+
+    private suspend fun readStatus(client: BleProtoClient) {
+        updateStatusIfCurrent(client) { it.copy(statusLoading = true, statusError = null) }
+        try {
+            val status = client.getSysStatus()
+            updateStatusIfCurrent(client) {
+                it.copy(status = status, statusLoading = false, statusError = null)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ProtoStatusException) {
+            if (e.status == BleProtoDefs.Status.NOT_IMPLEMENTED) {
+                // Older firmware without SYS_STATUS_GET: show "--" without an error.
+                updateStatusIfCurrent(client) {
+                    it.copy(status = null, statusLoading = false, statusError = null)
+                }
+            } else {
+                updateStatusIfCurrent(client) {
+                    it.copy(statusLoading = false, statusError = e.message ?: "读取失败")
+                }
+            }
+        } catch (t: Throwable) {
+            Timber.w(t, "SYS_STATUS_GET failed")
+            updateStatusIfCurrent(client) {
+                it.copy(statusLoading = false, statusError = t.message ?: "读取失败")
+            }
+        }
+    }
+
     /** Set the device clock to the current phone time and read it back. */
     suspend fun syncTime() {
         val client = requireClient()
         client.setDateTime(System.currentTimeMillis() / 1000)
         val clock = readClock(client)
         _info.update { it.copy(clock = clock) }
+        // The RTC bit in SYS_STATUS_GET reflects whether the clock was set.
+        readStatus(client)
     }
 
     /** Reboot, or wipe the device settings and reboot. The link drops right after. */
@@ -137,7 +227,14 @@ class DeviceInfoRepository @Inject constructor(
     /** Write the customer serial number and read it back. */
     suspend fun writeSerialNumber(serial: String) {
         val client = requireClient()
-        client.setSerialNumber(serial)
+        try {
+            client.setSerialNumber(serial)
+        } catch (e: ProtoStatusException) {
+            if (e.status == BleProtoDefs.Status.INVALID_STATE) {
+                throw IllegalStateException("请先切换到开发者模式")
+            }
+            throw e
+        }
         val stored = client.getSerialNumber()
         _info.update { it.copy(serialNumber = stored) }
     }

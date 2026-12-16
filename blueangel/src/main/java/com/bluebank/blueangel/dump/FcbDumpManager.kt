@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -89,6 +90,9 @@ class FcbDumpManager @Inject constructor(
     private val _pending = MutableStateFlow(Pending())
     val pending: StateFlow<Pending> = _pending
 
+    private val _countQuerying = MutableStateFlow(false)
+    val countQuerying: StateFlow<Boolean> = _countQuerying
+
     val localCount: Flow<Int> = dao.observeCount()
     val latestRecords: Flow<List<FcbRecordEntity>> = dao.observeLatest(LIST_LIMIT)
 
@@ -102,24 +106,37 @@ class FcbDumpManager @Inject constructor(
                 if (client == null) {
                     clearJob?.cancel()
                     _pending.value = Pending()
-                } else if (!operationCoordinator.isBusy()) {
-                    refreshPendingCount()
                 }
+                // Do not LOG_COUNT automatically on connect: while a live
+                // stream runs the device answers BUSY, and a stale count job
+                // would block the stream from starting. The FCB tab refreshes
+                // the count when the user opens it.
             }
         }
     }
 
     val isCollecting: Boolean get() = collectJob?.isActive == true
 
+    /** True while a LOG_COUNT is in flight; the device answers BUSY to other LOG_* commands. */
+    val isQueryingCount: Boolean get() = countJob?.isActive == true
+
+    /** Wait for an in-flight LOG_COUNT to finish (bounded), so a following command is not rejected BUSY. */
+    suspend fun awaitCountIdle(timeoutMs: Long = COUNT_WAIT_TIMEOUT_MS) {
+        val job = countJob ?: return
+        withTimeoutOrNull(timeoutMs) { job.join() }
+    }
+
     /** Ask the device how many records are waiting. No-op while a transfer runs. */
     @Synchronized
     fun refreshPendingCount() {
         if (countJob?.isActive == true || isCollecting || clearJob?.isActive == true) return
+        if (operationCoordinator.activeOperation.value == Operation.LIVE) return
         val client = connectionManager.client
         if (client == null) {
             _pending.value = Pending(error = "设备未连接")
             return
         }
+        _countQuerying.value = true
         countJob = scope.launch {
             _pending.value = _pending.value.copy(loading = true, error = null)
             _pending.value = try {
@@ -135,6 +152,8 @@ class FcbDumpManager @Inject constructor(
             } catch (t: Throwable) {
                 Timber.w(t, "LOG_COUNT failed")
                 Pending(error = t.message ?: "读取失败")
+            } finally {
+                _countQuerying.value = false
             }
         }
     }
@@ -347,6 +366,7 @@ class FcbDumpManager @Inject constructor(
 
     private companion object {
         const val BOM = "\uFEFF"
+        const val COUNT_WAIT_TIMEOUT_MS = 5_000L
         const val CLEAR_POLL_INTERVAL_MS = 3_000L
         const val LIST_LIMIT = 500
         const val INSERT_BATCH = 500

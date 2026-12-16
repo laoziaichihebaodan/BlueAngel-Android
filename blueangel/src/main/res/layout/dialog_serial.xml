@@ -14,8 +14,8 @@
         android:layout_height="wrap_content"
         android:hint="序列号"
         app:counterEnabled="true"
-        app:counterMaxLength="16"
-        app:helperText="1–16 位字母、数字或符号，不含空格">
+        app:counterMaxLength="14"
+        app:helperText="1–14 位字母、数字或符号，不含空格">
 
         <com.google.android.material.textfield.TextInputEditText
             android:id="@+id/serial_input"
@@ -23,7 +23,7 @@
             android:layout_height="wrap_content"
             android:imeOptions="actionDone"
             android:inputType="textCapCharacters|textNoSuggestions"
-            android:maxLength="16"
+            android:maxLength="14"
             android:maxLines="1" />
     </com.google.android.material.textfield.TextInputLayout>
 </FrameLayout>

@@ -21,8 +21,8 @@ android {
 
     defaultConfig {
         applicationId = "com.bluebank.blueangel"
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
     }
 
     compileOptions {

@@ -6,6 +6,8 @@ internal fun ByteArray.u16(offset: Int): Int = u8(offset) or (u8(offset + 1) shl
 
 internal fun ByteArray.s16(offset: Int): Int = u16(offset).toShort().toInt()
 
+internal fun ByteArray.s32(offset: Int): Long = u32(offset).toInt().toLong()
+
 internal fun ByteArray.u32(offset: Int): Long =
     u8(offset).toLong() or
         (u8(offset + 1).toLong() shl 8) or

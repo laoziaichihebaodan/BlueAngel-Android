@@ -80,6 +80,14 @@ class MainActivity : AppCompatActivity() {
                 pill.text = "传输中"
                 pill.applyTone(Tone.WARN)
             }
+            operation == Operation.LIVE -> {
+                pill.text = "实时流"
+                pill.applyTone(Tone.OK)
+            }
+            operation == Operation.FACTORY -> {
+                pill.text = "恢复出厂中"
+                pill.applyTone(Tone.WARN)
+            }
             state == ConnectionManager.State.READY -> {
                 pill.text = "已连接"
                 pill.applyTone(Tone.OK)

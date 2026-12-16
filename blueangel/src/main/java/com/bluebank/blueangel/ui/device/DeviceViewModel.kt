@@ -20,13 +20,14 @@ import javax.inject.Inject
 class DeviceViewModel @Inject constructor(
     private val connectionManager: ConnectionManager,
     private val repository: DeviceInfoRepository,
-    operationCoordinator: OperationCoordinator,
+    private val operationCoordinator: OperationCoordinator,
 ) : ViewModel() {
 
     val connectionState = connectionManager.state
     val target = connectionManager.target
     val lastError = connectionManager.lastError
     val info = repository.info
+    val sysStatus = repository.sysStatus
     val activeOperation = operationCoordinator.activeOperation
 
     private val _syncingTime = MutableStateFlow(false)
@@ -42,6 +43,18 @@ class DeviceViewModel @Inject constructor(
     fun refresh() {
         if (activeOperation.value != OperationCoordinator.Operation.NONE) return
         viewModelScope.launch { repository.refresh() }
+    }
+
+    /** Refresh only the SYS_STATUS_GET section. */
+    fun refreshStatus() {
+        if (activeOperation.value != OperationCoordinator.Operation.NONE) return
+        viewModelScope.launch { repository.readStatus() }
+    }
+
+    /** Read SYS_LASTERR_GET (the device clears the stored error on read). */
+    fun readLastError() {
+        if (activeOperation.value != OperationCoordinator.Operation.NONE) return
+        viewModelScope.launch { repository.readLastError() }
     }
 
     fun syncTime() {
@@ -66,8 +79,30 @@ class DeviceViewModel @Inject constructor(
         repository.reset(factory = false)
     }
 
-    fun factoryReset() = runAction("恢复出厂设置", "已恢复出厂设置，设备正在重启") {
-        repository.reset(factory = true)
+    /**
+     * Factory reset now also erases the device FCB log and rejects every
+     * command with BUSY until the erase finishes and the device reboots, so
+     * the whole app is locked until the link drops.
+     */
+    fun factoryReset() {
+        if (_actionRunning.value || activeOperation.value != OperationCoordinator.Operation.NONE) return
+        if (!operationCoordinator.tryStart(OperationCoordinator.Operation.FACTORY)) return
+        _actionRunning.value = true
+        viewModelScope.launch {
+            try {
+                repository.reset(factory = true)
+                _messages.send("已接受恢复出厂设置，正在擦除数据，完成后设备将重启")
+            } catch (e: CancellationException) {
+                operationCoordinator.finish(OperationCoordinator.Operation.FACTORY)
+                throw e
+            } catch (t: Throwable) {
+                operationCoordinator.finish(OperationCoordinator.Operation.FACTORY)
+                Timber.w(t, "恢复出厂设置 failed")
+                _messages.send("恢复出厂设置失败：${t.message ?: "未知错误"}")
+            } finally {
+                _actionRunning.value = false
+            }
+        }
     }
 
     fun writeSerialNumber(serial: String) = runAction("写入序列号", "序列号已写入") {
